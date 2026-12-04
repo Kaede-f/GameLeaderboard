@@ -13,6 +13,9 @@
 /build-*/
 /cmake-build-*/
 CMakeUserPresets.json
+CMakeLocalEnvironment.cmake
+CMakeLocalBuildTools.cmake
+/vcpkg_installed/
 CMakeCache.txt
 CMakeFiles/
 cmake_install.cmake

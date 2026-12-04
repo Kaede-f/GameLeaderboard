@@ -1,5 +1,10 @@
 ﻿{
     "version": 3,
+    "cmakeMinimumRequired": {
+        "major": 3,
+        "minor": 24,
+        "patch": 0
+    },
     "configurePresets": [
         {
             "name": "windows-base",
@@ -7,9 +12,13 @@
             "generator": "Ninja",
             "binaryDir": "${sourceDir}/out/build/${presetName}",
             "installDir": "${sourceDir}/out/install/${presetName}",
+            "toolchainFile": "$env{VSINSTALLDIR}VC/vcpkg/scripts/buildsystems/vcpkg.cmake",
             "cacheVariables": {
-                "CMAKE_C_COMPILER": "cl.exe",
-                "CMAKE_CXX_COMPILER": "cl.exe"
+                "CMAKE_CXX_COMPILER": "cl.exe",
+                "VCPKG_TARGET_TRIPLET": "x64-windows-static-md",
+                "VCPKG_HOST_TRIPLET": "x64-windows-static-md",
+                "VCPKG_INSTALLED_DIR": "${sourceDir}/out/vcpkg_installed",
+                "VCPKG_INSTALL_OPTIONS": "--x-buildtrees-root=${sourceDir}/out/vcpkg/buildtrees;--x-packages-root=${sourceDir}/out/vcpkg/packages;--downloads-root=${sourceDir}/out/vcpkg/downloads"
             },
             "condition": {
                 "type": "equals",
@@ -48,6 +57,7 @@
                 "strategy": "external"
             },
             "cacheVariables": {
+                "VCPKG_TARGET_TRIPLET": "x86-windows-static-md",
                 "CMAKE_BUILD_TYPE": "Debug",
                 "CMAKE_PROJECT_TOP_LEVEL_INCLUDES": "$env{VSINSTALLDIR}Common7/IDE/CommonExtensions/Microsoft/CMake/cmake/Microsoft/SegmentHeap.cmake"
             }
@@ -60,6 +70,34 @@
                 "CMAKE_BUILD_TYPE": "Release",
                 "CMAKE_PROJECT_TOP_LEVEL_INCLUDES": "$env{VSINSTALLDIR}Common7/IDE/CommonExtensions/Microsoft/CMake/cmake/Microsoft/SegmentHeap.cmake"
             }
+        },
+        {
+            "name": "linux-base",
+            "hidden": true,
+            "generator": "Ninja",
+            "binaryDir": "${sourceDir}/out/build/${presetName}",
+            "toolchainFile": "$env{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake",
+            "cacheVariables": {
+                "VCPKG_TARGET_TRIPLET": "x64-linux",
+                "VCPKG_HOST_TRIPLET": "x64-linux",
+                "VCPKG_INSTALLED_DIR": "${sourceDir}/out/vcpkg_installed",
+                "VCPKG_INSTALL_OPTIONS": "--x-buildtrees-root=${sourceDir}/out/vcpkg/buildtrees;--x-packages-root=${sourceDir}/out/vcpkg/packages;--downloads-root=${sourceDir}/out/vcpkg/downloads"
+            },
+            "condition": {
+                "type": "equals",
+                "lhs": "${hostSystemName}",
+                "rhs": "Linux"
+            }
+        },
+        {
+            "name": "linux-x64-debug",
+            "inherits": "linux-base",
+            "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug" }
+        },
+        {
+            "name": "linux-x64-release",
+            "inherits": "linux-base",
+            "cacheVariables": { "CMAKE_BUILD_TYPE": "Release" }
         }
     ]
 }

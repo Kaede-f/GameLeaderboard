@@ -66,6 +66,6 @@ RankingFields decodeRankingScore(std::int64_t encoded)
 std::string encodeUid(int uid)
 {
     if (uid < 100000000 || uid > 199999999) return "";
-        
+
     return std::to_string(uid);
 }
