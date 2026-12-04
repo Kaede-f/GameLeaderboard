@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.20)
+cmake_minimum_required(VERSION 3.24)
 
 # Enable Hot Reload for MSVC compilers if supported.
 if (POLICY CMP0141)
@@ -6,6 +6,7 @@ if (POLICY CMP0141)
   set(CMAKE_MSVC_DEBUG_INFORMATION_FORMAT "$<IF:$<CXX_COMPILER_ID:MSVC>,$<$<CONFIG:Debug,RelWithDebInfo>:EditAndContinue>,$<$<CONFIG:Debug,RelWithDebInfo>:ProgramDatabase>>")
 endif()
 
+include("${CMAKE_CURRENT_SOURCE_DIR}/CMakeLocalEnvironment.cmake" OPTIONAL)
 project(GameLeaderboard LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
@@ -16,13 +17,26 @@ if(MSVC)
     add_compile_options(/utf-8)
 endif()
 
+find_package(mysql-concpp CONFIG REQUIRED)
+if(TARGET mysql::concpp-jdbc-static)
+    set(GAMELEADERBOARD_MYSQL_TARGET mysql::concpp-jdbc-static)
+elseif(TARGET mysql::concpp-jdbc)
+    set(GAMELEADERBOARD_MYSQL_TARGET mysql::concpp-jdbc)
+else()
+    message(FATAL_ERROR "MySQL Connector/C++ Classic API is required; enable the vcpkg jdbc feature.")
+endif()
+
 add_executable(GameLeaderboard
   src/main.cpp
   src/service/RankCalculator.cpp
   src/service/RankingEncoder.cpp
+  src/repository/MySqlConnection.cpp
+  src/repository/MySqlConnection.h
+  src/repository/MySqlPlayerRepository.cpp
 )
 
 target_include_directories(GameLeaderboard PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_link_libraries(GameLeaderboard PRIVATE ${GAMELEADERBOARD_MYSQL_TARGET})
 
 enable_testing()
 
@@ -53,3 +67,27 @@ target_include_directories(RankingEncoderTest
 
 add_test(NAME RankingEncoderTest COMMAND RankingEncoderTest)
 set_tests_properties(RankingEncoderTest PROPERTIES TIMEOUT 10)
+
+# Only initializes the driver and reports its version; never opens a connection.
+add_executable(MySqlConnectorSmoke tests/MySqlConnectorSmoke.cpp)
+target_link_libraries(MySqlConnectorSmoke PRIVATE ${GAMELEADERBOARD_MYSQL_TARGET})
+add_test(NAME MySqlConnectorSmoke COMMAND MySqlConnectorSmoke)
+set_tests_properties(MySqlConnectorSmoke PROPERTIES TIMEOUT 10)
+
+set_tests_properties(RankCalculatorTest RankingEncoderTest PROPERTIES LABELS "unit")
+set_tests_properties(MySqlConnectorSmoke PROPERTIES LABELS "smoke;no_database")
+
+# Credentials are read only at test runtime; compile the unchanged real sources.
+add_executable(MySqlPlayerRepositoryIntegrationTest
+    tests/MySqlPlayerRepositoryIntegrationTest.cpp
+    src/repository/MySqlConnection.cpp
+    src/repository/MySqlPlayerRepository.cpp)
+target_include_directories(MySqlPlayerRepositoryIntegrationTest PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_compile_definitions(MySqlPlayerRepositoryIntegrationTest PRIVATE GL_SQL_DIRECTORY="${CMAKE_CURRENT_SOURCE_DIR}/sql")
+target_link_libraries(MySqlPlayerRepositoryIntegrationTest PRIVATE ${GAMELEADERBOARD_MYSQL_TARGET})
+add_test(NAME MySqlIntegrationSafetyTest COMMAND MySqlPlayerRepositoryIntegrationTest --check-safety)
+set_tests_properties(MySqlIntegrationSafetyTest PROPERTIES LABELS "unit;no_database" TIMEOUT 10)
+add_test(NAME MySqlPlayerRepositoryIntegrationTest COMMAND MySqlPlayerRepositoryIntegrationTest)
+set_tests_properties(MySqlPlayerRepositoryIntegrationTest PROPERTIES
+    LABELS "integration;mysql" SKIP_RETURN_CODE 77 TIMEOUT 120
+    RESOURCE_LOCK gl004_mysql RUN_SERIAL TRUE)

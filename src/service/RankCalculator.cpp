@@ -9,7 +9,7 @@ const std::vector<std::string> tiers = {"黑铁", "青铜", "白银", "黄金", 
 int calculateNewScore(int currentScore, bool isWin)
 {
 	if (currentScore < MIN_SCORE || currentScore > MAX_SCORE) return -1;
-	
+
 	int newScore = currentScore + (isWin ? 1 : -1);
 
 	return std::clamp(newScore, MIN_SCORE, MAX_SCORE);
