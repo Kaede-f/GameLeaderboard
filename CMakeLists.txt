@@ -33,6 +33,12 @@ add_executable(GameLeaderboard
   src/repository/MySqlConnection.cpp
   src/repository/MySqlConnection.h
   src/repository/MySqlPlayerRepository.cpp
+  src/repository/MySqlSeasonRepository.cpp
+  src/repository/MySqlSeasonRepository.h
+  src/repository/ISeasonRepository.h
+  src/model/Season.h
+  src/service/SettlementService.cpp
+  src/service/SettlementService.h
 )
 
 target_include_directories(GameLeaderboard PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
@@ -90,4 +96,39 @@ set_tests_properties(MySqlIntegrationSafetyTest PROPERTIES LABELS "unit;no_datab
 add_test(NAME MySqlPlayerRepositoryIntegrationTest COMMAND MySqlPlayerRepositoryIntegrationTest)
 set_tests_properties(MySqlPlayerRepositoryIntegrationTest PROPERTIES
     LABELS "integration;mysql" SKIP_RETURN_CODE 77 TIMEOUT 120
+    RESOURCE_LOCK gl004_mysql RUN_SERIAL TRUE)
+
+add_executable(MySqlSeasonRepositoryIntegrationTest
+    tests/MySqlSeasonRepositoryIntegrationTest.cpp
+    src/repository/MySqlConnection.cpp
+    src/repository/MySqlSeasonRepository.cpp)
+target_include_directories(MySqlSeasonRepositoryIntegrationTest PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_compile_definitions(MySqlSeasonRepositoryIntegrationTest PRIVATE GL_SQL_DIRECTORY="${CMAKE_CURRENT_SOURCE_DIR}/sql")
+target_link_libraries(MySqlSeasonRepositoryIntegrationTest PRIVATE ${GAMELEADERBOARD_MYSQL_TARGET})
+add_test(NAME MySqlSeasonRepositoryIntegrationTest COMMAND MySqlSeasonRepositoryIntegrationTest)
+set_tests_properties(MySqlSeasonRepositoryIntegrationTest PROPERTIES
+    LABELS "integration;mysql;season" SKIP_RETURN_CODE 77 TIMEOUT 120
+    RESOURCE_LOCK gl004_mysql RUN_SERIAL TRUE)
+
+add_executable(SettlementServiceTest
+    tests/SettlementServiceTest.cpp
+    src/service/SettlementService.cpp
+    src/service/RankCalculator.cpp)
+target_include_directories(SettlementServiceTest PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+add_test(NAME SettlementServiceTest COMMAND SettlementServiceTest)
+set_tests_properties(SettlementServiceTest PROPERTIES LABELS "unit;no_database;settlement" TIMEOUT 20)
+
+add_executable(SettlementServiceMySqlIntegrationTest
+    tests/SettlementServiceMySqlIntegrationTest.cpp
+    src/service/SettlementService.cpp
+    src/service/RankCalculator.cpp
+    src/repository/MySqlConnection.cpp
+    src/repository/MySqlPlayerRepository.cpp
+    src/repository/MySqlSeasonRepository.cpp)
+target_include_directories(SettlementServiceMySqlIntegrationTest PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_compile_definitions(SettlementServiceMySqlIntegrationTest PRIVATE GL_SQL_DIRECTORY="${CMAKE_CURRENT_SOURCE_DIR}/sql")
+target_link_libraries(SettlementServiceMySqlIntegrationTest PRIVATE ${GAMELEADERBOARD_MYSQL_TARGET})
+add_test(NAME SettlementServiceMySqlIntegrationTest COMMAND SettlementServiceMySqlIntegrationTest)
+set_tests_properties(SettlementServiceMySqlIntegrationTest PROPERTIES
+    LABELS "integration;mysql;settlement" SKIP_RETURN_CODE 77 TIMEOUT 180
     RESOURCE_LOCK gl004_mysql RUN_SERIAL TRUE)
