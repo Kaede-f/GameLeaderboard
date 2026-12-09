@@ -132,3 +132,16 @@ add_test(NAME SettlementServiceMySqlIntegrationTest COMMAND SettlementServiceMyS
 set_tests_properties(SettlementServiceMySqlIntegrationTest PROPERTIES
     LABELS "integration;mysql;settlement" SKIP_RETURN_CODE 77 TIMEOUT 180
     RESOURCE_LOCK gl004_mysql RUN_SERIAL TRUE)
+
+# Creates separate fresh/legacy fixture schemas; never migrates a caller's database.
+add_executable(MatchSettlementsMigrationIntegrationTest
+    tests/MatchSettlementsMigrationIntegrationTest.cpp)
+target_include_directories(MatchSettlementsMigrationIntegrationTest PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_compile_definitions(MatchSettlementsMigrationIntegrationTest PRIVATE
+    GL_SQL_DIRECTORY="${CMAKE_CURRENT_SOURCE_DIR}/sql"
+    GL_FIXTURE_DIRECTORY="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
+target_link_libraries(MatchSettlementsMigrationIntegrationTest PRIVATE ${GAMELEADERBOARD_MYSQL_TARGET})
+add_test(NAME MatchSettlementsMigrationIntegrationTest COMMAND MatchSettlementsMigrationIntegrationTest)
+set_tests_properties(MatchSettlementsMigrationIntegrationTest PROPERTIES
+    LABELS "integration;mysql;migration" SKIP_RETURN_CODE 77 TIMEOUT 180
+    RESOURCE_LOCK gl004_mysql RUN_SERIAL TRUE)

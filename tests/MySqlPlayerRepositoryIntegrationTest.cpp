@@ -226,11 +226,11 @@ void schemaTests(Tests &tests, sql::Connection &conn)
                              "AND engine='InnoDB'") == "3",
                 "Expected three InnoDB tables");
     });
-    tests.run("schema/15-enforced-checks", [&] {
+    tests.run("schema/16-enforced-checks", [&] {
         require(scalar(conn, "SELECT COUNT(*) FROM information_schema.table_constraints WHERE "
                              "constraint_schema=DATABASE() AND constraint_type='CHECK' AND enforced='YES'") ==
-                    "15",
-                "All 15 CHECK constraints must be enforced");
+                    "16",
+                "All 16 CHECK constraints must be enforced");
     });
     tests.run("schema/only-timestamp-nullable", [&] {
         require(scalar(conn, "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=DATABASE() "
@@ -314,7 +314,7 @@ void schemaTests(Tests &tests, sql::Connection &conn)
     for (const auto &[table, values] : std::vector<std::pair<std::string, std::vector<std::string>>>{
              {"seasons", {"31", "10", "20", "0"}},
              {"player_season_stats", {"100020000", "1", "0", "0", "0", "NULL", "0"}},
-             {"match_settlements", {"9010", "100000001", "1", "1", "10", "20", "0", "0"}}})
+             {"match_settlements", {"9010", "100000001", "1", "2", "1", "10", "20", "0", "0"}}})
         for (std::size_t column = 0; column < values.size(); ++column)
         {
             if (table == "player_season_stats" && column == 5)
@@ -328,27 +328,27 @@ void schemaTests(Tests &tests, sql::Connection &conn)
             });
         }
     tests.run("settlements/valid-row", [&] {
-        execute(conn, "INSERT INTO match_settlements VALUES(9001,100000001,1,1,10,20,0,735)");
+        execute(conn, "INSERT INTO match_settlements VALUES(9001,100000001,1,1,1,10,20,0,735)");
         require(scalar(conn, "SELECT COUNT(*) FROM match_settlements WHERE match_id=9001") == "1",
                 "Valid settlement missing");
     });
     for (const auto &[name, column, value, code] :
          std::vector<std::tuple<std::string, int, std::string, int>>{{"match-zero", 0, "0", 3819},
                                                                      {"match-negative", 0, "-1", 3819},
-                                                                     {"win-high", 3, "2", 3819},
-                                                                     {"win-negative", 3, "-1", 3819},
-                                                                     {"start-zero", 4, "0", 3819},
-                                                                     {"start-negative", 4, "-1", 3819},
-                                                                     {"end-equal", 5, "10", 3819},
-                                                                     {"end-before", 5, "9", 3819},
-                                                                     {"score-before-negative", 6, "-1", 3819},
-                                                                     {"score-before-high", 6, "736", 3819},
-                                                                     {"score-after-negative", 7, "-1", 3819},
-                                                                     {"score-after-high", 7, "736", 3819},
+                                                                     {"win-high", 4, "2", 3819},
+                                                                     {"win-negative", 4, "-1", 3819},
+                                                                     {"start-zero", 5, "0", 3819},
+                                                                     {"start-negative", 5, "-1", 3819},
+                                                                     {"end-equal", 6, "10", 3819},
+                                                                     {"end-before", 6, "9", 3819},
+                                                                     {"score-before-negative", 7, "-1", 3819},
+                                                                     {"score-before-high", 7, "736", 3819},
+                                                                     {"score-after-negative", 8, "-1", 3819},
+                                                                     {"score-after-high", 8, "736", 3819},
                                                                      {"foreign-uid", 1, "100099999", 1452},
                                                                      {"foreign-player-season", 2, "2", 1452}})
         tests.run("settlements/reject/" + name, [&] {
-            auto fields = std::array<std::string, 8>{"9002", "100000001", "1", "0", "10", "20", "0", "735"};
+            auto fields = std::array<std::string, 9>{"9002", "100000001", "1", "2", "0", "10", "20", "0", "735"};
             fields[column] = value;
             std::string values;
             for (const auto &field : fields)
@@ -358,7 +358,7 @@ void schemaTests(Tests &tests, sql::Connection &conn)
         });
     tests.run("settlements/duplicate-primary-key", [&] {
         rejectedWithoutPollution(conn, 1062, [&] {
-            execute(conn, "INSERT INTO match_settlements VALUES(9001,100000001,1,0,10,20,1,1)");
+            execute(conn, "INSERT INTO match_settlements VALUES(9001,100000001,1,2,0,10,20,1,1)");
         });
     });
     tests.run("stats/sql-defaults", [&] {

@@ -360,7 +360,7 @@ int main()
             require(scalar(*admin,
                            "SELECT COUNT(*) FROM information_schema.table_constraints WHERE "
                            "constraint_schema=DATABASE() AND constraint_type='CHECK' AND enforced='YES'") ==
-                        "15",
+                        "16",
                     "Canonical constraints changed");
         });
     }
