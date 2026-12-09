@@ -145,6 +145,10 @@ class FaultingPlayerRepository final : public IPlayerRepository
     {
         return inner_.getPlayerStats(uid, season);
     }
+    std::optional<PlayerSeasonStats> getPlayerStatsForUpdate(int uid, int season) override
+    {
+        return inner_.getPlayerStatsForUpdate(uid, season);
+    }
     void insertPlayerStats(const PlayerSeasonStats &) override
     {
         throw std::runtime_error("Unexpected initialization");

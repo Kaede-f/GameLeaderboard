@@ -10,6 +10,9 @@ public:
 
     std::optional<PlayerSeasonStats> getPlayerStats(int uid, int seasonId) override;
 
+    // Requires an active transaction on db_; never starts/ends one here.
+    std::optional<PlayerSeasonStats> getPlayerStatsForUpdate(int uid, int seasonId) override;
+
     void insertPlayerStats(const PlayerSeasonStats& stats) override;
 
     void updatePlayerStats(const PlayerSeasonStats& stats) override;

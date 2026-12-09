@@ -187,3 +187,19 @@ add_test(NAME MySqlTransactionIntegrationTest COMMAND MySqlTransactionIntegratio
 set_tests_properties(MySqlTransactionIntegrationTest PROPERTIES
     LABELS "integration;mysql;transaction" SKIP_RETURN_CODE 77 TIMEOUT 180
     RESOURCE_LOCK gl004_mysql RUN_SERIAL TRUE)
+
+find_package(Threads REQUIRED)
+add_executable(MySqlLockingReadIntegrationTest
+    tests/MySqlLockingReadIntegrationTest.cpp
+    src/repository/MySqlConnection.cpp
+    src/repository/MySqlTransaction.cpp
+    src/repository/TransactionGuard.cpp
+    src/repository/MySqlPlayerRepository.cpp
+    src/repository/MySqlMatchSettlementRepository.cpp)
+target_include_directories(MySqlLockingReadIntegrationTest PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_compile_definitions(MySqlLockingReadIntegrationTest PRIVATE GL_SQL_DIRECTORY="${CMAKE_CURRENT_SOURCE_DIR}/sql")
+target_link_libraries(MySqlLockingReadIntegrationTest PRIVATE ${GAMELEADERBOARD_MYSQL_TARGET} Threads::Threads)
+add_test(NAME MySqlLockingReadIntegrationTest COMMAND MySqlLockingReadIntegrationTest)
+set_tests_properties(MySqlLockingReadIntegrationTest PROPERTIES
+    LABELS "integration;mysql;locking" SKIP_RETURN_CODE 77 TIMEOUT 90
+    RESOURCE_LOCK gl004_mysql RUN_SERIAL TRUE)

@@ -11,6 +11,7 @@ public:
     explicit MySqlMatchSettlementRepository(MySqlConnection& db);
 
     std::optional<MatchSettlement> getSettlement(std::int64_t matchId, int uid) override;
+    std::optional<MatchSettlement> getSettlementForUpdate(std::int64_t matchId, int uid) override;
     void insertSettlement(const MatchSettlement& settlement) override;
 
 private:

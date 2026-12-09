@@ -2,6 +2,38 @@
 #include <stdexcept>
 #include "MySqlPlayerRepository.h"
 
+namespace
+{
+std::optional<PlayerSeasonStats> readPlayerStats(sql::ResultSet& result)
+{
+    // 5. 判断是否查询到记录
+    if (!result.next()) return std::nullopt;
+
+    // 6. 将结果转换为 PlayerSeasonStats
+    PlayerSeasonStats stats{};
+
+    stats.uid = result.getInt("uid");
+    stats.seasonId = result.getInt("season_id");
+    stats.score = result.getInt("score");
+    stats.wins = result.getInt("wins");
+    stats.totalGames = result.getInt("total_games");
+
+    if (result.isNull("score_reached_at"))
+    {
+        stats.scoreReachedAt = std::nullopt;
+    }
+    else
+    {
+        stats.scoreReachedAt = result.getInt64("score_reached_at");
+    }
+
+    stats.highestScore = result.getInt("highest_score");
+
+    // 7. 返回结果
+    return stats;
+}
+} // namespace
+
 MySqlPlayerRepository::MySqlPlayerRepository(MySqlConnection& db) : db_(db) {}
 
 std::optional<PlayerSeasonStats> MySqlPlayerRepository::getPlayerStats(int uid, int seasonId)
@@ -28,31 +60,35 @@ std::optional<PlayerSeasonStats> MySqlPlayerRepository::getPlayerStats(int uid, 
         stmt->executeQuery()
     );
 
-    // 5. 判断是否查询到记录
-    if (!result->next()) return std::nullopt;
+    return readPlayerStats(*result);
+}
 
-    // 6. 将结果转换为 PlayerSeasonStats
-    PlayerSeasonStats stats{};
+std::optional<PlayerSeasonStats> MySqlPlayerRepository::getPlayerStatsForUpdate(int uid, int seasonId)
+{
+    // 1. 获取数据库连接
+    sql::Connection& conn = db_.getConnection();
 
-    stats.uid = result->getInt("uid");
-    stats.seasonId = result->getInt("season_id");
-    stats.score = result->getInt("score");
-    stats.wins = result->getInt("wins");
-    stats.totalGames = result->getInt("total_games");
+    // 2. 创建预处理语句
+    std::unique_ptr<sql::PreparedStatement> stmt(
+        conn.prepareStatement(R"(
+        SELECT uid, season_id, score, wins, total_games,
+               score_reached_at, highest_score
+        FROM player_season_stats
+        WHERE uid = ? AND season_id = ?
+        FOR UPDATE;
+    )")
+    );
 
-    if (result->isNull("score_reached_at"))
-    {
-        stats.scoreReachedAt = std::nullopt;
-    }
-    else
-    {
-        stats.scoreReachedAt = result->getInt64("score_reached_at");
-    }
+    // 3. 绑定参数
+    stmt->setInt(1, uid);
+    stmt->setInt(2, seasonId);
 
-    stats.highestScore = result->getInt("highest_score");
+    // 4. 执行 SQL 查询
+    std::unique_ptr<sql::ResultSet> result(
+        stmt->executeQuery()
+    );
 
-    // 7. 返回结果
-    return stats;
+    return readPlayerStats(*result);
 }
 
 void MySqlPlayerRepository::insertPlayerStats(const PlayerSeasonStats& stats)

@@ -37,6 +37,13 @@ class FakePlayerRepository final : public IPlayerRepository
         return found == rows.end() ? std::nullopt : std::optional<PlayerSeasonStats>(found->second);
     }
 
+    // Interface substitute only; real row locking is verified by MySQL tests.
+    std::optional<PlayerSeasonStats> getPlayerStatsForUpdate(int uid, int seasonId) override
+    {
+        ++lockingReads;
+        return getPlayerStats(uid, seasonId);
+    }
+
     void insertPlayerStats(const PlayerSeasonStats &) override
     {
         ++inserts;
@@ -57,7 +64,7 @@ class FakePlayerRepository final : public IPlayerRepository
     }
 
     std::map<PlayerKey, PlayerSeasonStats> rows;
-    int reads = 0, inserts = 0, updates = 0;
+    int reads = 0, inserts = 0, updates = 0, lockingReads = 0;
     PlayerKey lastRead{};
     std::optional<PlayerSeasonStats> lastUpdate;
     bool throwOnRead = false;
