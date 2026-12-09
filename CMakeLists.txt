@@ -32,6 +32,11 @@ add_executable(GameLeaderboard
   src/service/RankingEncoder.cpp
   src/repository/MySqlConnection.cpp
   src/repository/MySqlConnection.h
+  src/repository/MySqlTransaction.cpp
+  src/repository/MySqlTransaction.h
+  src/repository/ITransaction.h
+  src/repository/TransactionGuard.cpp
+  src/repository/TransactionGuard.h
   src/repository/MySqlPlayerRepository.cpp
   src/repository/MySqlSeasonRepository.cpp
   src/repository/MySqlMatchSettlementRepository.cpp
@@ -161,4 +166,24 @@ target_link_libraries(MySqlMatchSettlementRepositoryIntegrationTest PRIVATE ${GA
 add_test(NAME MySqlMatchSettlementRepositoryIntegrationTest COMMAND MySqlMatchSettlementRepositoryIntegrationTest)
 set_tests_properties(MySqlMatchSettlementRepositoryIntegrationTest PROPERTIES
     LABELS "integration;mysql;settlement;history" SKIP_RETURN_CODE 77 TIMEOUT 180
+    RESOURCE_LOCK gl004_mysql RUN_SERIAL TRUE)
+
+add_executable(TransactionGuardTest tests/TransactionGuardTest.cpp src/repository/TransactionGuard.cpp)
+target_include_directories(TransactionGuardTest PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+add_test(NAME TransactionGuardTest COMMAND TransactionGuardTest)
+set_tests_properties(TransactionGuardTest PROPERTIES LABELS "unit;no_database;transaction" TIMEOUT 10)
+
+add_executable(MySqlTransactionIntegrationTest
+    tests/MySqlTransactionIntegrationTest.cpp
+    src/repository/MySqlConnection.cpp
+    src/repository/MySqlTransaction.cpp
+    src/repository/TransactionGuard.cpp
+    src/repository/MySqlPlayerRepository.cpp
+    src/repository/MySqlMatchSettlementRepository.cpp)
+target_include_directories(MySqlTransactionIntegrationTest PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_compile_definitions(MySqlTransactionIntegrationTest PRIVATE GL_SQL_DIRECTORY="${CMAKE_CURRENT_SOURCE_DIR}/sql")
+target_link_libraries(MySqlTransactionIntegrationTest PRIVATE ${GAMELEADERBOARD_MYSQL_TARGET})
+add_test(NAME MySqlTransactionIntegrationTest COMMAND MySqlTransactionIntegrationTest)
+set_tests_properties(MySqlTransactionIntegrationTest PROPERTIES
+    LABELS "integration;mysql;transaction" SKIP_RETURN_CODE 77 TIMEOUT 180
     RESOURCE_LOCK gl004_mysql RUN_SERIAL TRUE)
