@@ -34,6 +34,10 @@ add_executable(GameLeaderboard
   src/repository/MySqlConnection.h
   src/repository/MySqlPlayerRepository.cpp
   src/repository/MySqlSeasonRepository.cpp
+  src/repository/MySqlMatchSettlementRepository.cpp
+  src/repository/MySqlMatchSettlementRepository.h
+  src/repository/IMatchSettlementRepository.h
+  src/model/MatchSettlement.h
   src/repository/MySqlSeasonRepository.h
   src/repository/ISeasonRepository.h
   src/model/Season.h
@@ -144,4 +148,17 @@ target_link_libraries(MatchSettlementsMigrationIntegrationTest PRIVATE ${GAMELEA
 add_test(NAME MatchSettlementsMigrationIntegrationTest COMMAND MatchSettlementsMigrationIntegrationTest)
 set_tests_properties(MatchSettlementsMigrationIntegrationTest PROPERTIES
     LABELS "integration;mysql;migration" SKIP_RETURN_CODE 77 TIMEOUT 180
+    RESOURCE_LOCK gl004_mysql RUN_SERIAL TRUE)
+
+add_executable(MySqlMatchSettlementRepositoryIntegrationTest
+    tests/MySqlMatchSettlementRepositoryIntegrationTest.cpp
+    src/repository/MySqlConnection.cpp
+    src/repository/MySqlMatchSettlementRepository.cpp)
+target_include_directories(MySqlMatchSettlementRepositoryIntegrationTest PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_compile_definitions(MySqlMatchSettlementRepositoryIntegrationTest PRIVATE
+    GL_SQL_DIRECTORY="${CMAKE_CURRENT_SOURCE_DIR}/sql")
+target_link_libraries(MySqlMatchSettlementRepositoryIntegrationTest PRIVATE ${GAMELEADERBOARD_MYSQL_TARGET})
+add_test(NAME MySqlMatchSettlementRepositoryIntegrationTest COMMAND MySqlMatchSettlementRepositoryIntegrationTest)
+set_tests_properties(MySqlMatchSettlementRepositoryIntegrationTest PROPERTIES
+    LABELS "integration;mysql;settlement;history" SKIP_RETURN_CODE 77 TIMEOUT 180
     RESOURCE_LOCK gl004_mysql RUN_SERIAL TRUE)
