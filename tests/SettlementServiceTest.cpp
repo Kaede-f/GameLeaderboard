@@ -25,6 +25,8 @@ struct Fixture
         FakeSettlementTransaction transaction(trace, players, history);
         transaction.failure = commitFailure;
         auto result = service.settle(request, transaction);
+        if (transaction.state() != TransactionState::Idle)
+            require(transaction.lastIsolation == TransactionIsolation::ReadCommitted, "Service must request RC");
         lastState = transaction.state();
         return result;
     }

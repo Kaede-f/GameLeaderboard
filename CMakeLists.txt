@@ -207,3 +207,21 @@ add_test(NAME MySqlLockingReadIntegrationTest COMMAND MySqlLockingReadIntegratio
 set_tests_properties(MySqlLockingReadIntegrationTest PROPERTIES
     LABELS "integration;mysql;locking" SKIP_RETURN_CODE 77 TIMEOUT 90
     RESOURCE_LOCK gl004_mysql RUN_SERIAL TRUE)
+
+add_executable(SettlementReliabilityMySqlTest
+    tests/SettlementReliabilityMySqlTest.cpp
+    src/service/SettlementService.cpp
+    src/service/RankCalculator.cpp
+    src/repository/MySqlConnection.cpp
+    src/repository/MySqlTransaction.cpp
+    src/repository/TransactionGuard.cpp
+    src/repository/MySqlPlayerRepository.cpp
+    src/repository/MySqlSeasonRepository.cpp
+    src/repository/MySqlMatchSettlementRepository.cpp)
+target_include_directories(SettlementReliabilityMySqlTest PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_compile_definitions(SettlementReliabilityMySqlTest PRIVATE GL_SQL_DIRECTORY="${CMAKE_CURRENT_SOURCE_DIR}/sql")
+target_link_libraries(SettlementReliabilityMySqlTest PRIVATE ${GAMELEADERBOARD_MYSQL_TARGET} Threads::Threads)
+add_test(NAME SettlementReliabilityMySqlTest COMMAND SettlementReliabilityMySqlTest)
+set_tests_properties(SettlementReliabilityMySqlTest PROPERTIES
+    LABELS "integration;mysql;settlement;reliability" SKIP_RETURN_CODE 77 TIMEOUT 120
+    RESOURCE_LOCK gl004_mysql RUN_SERIAL TRUE)

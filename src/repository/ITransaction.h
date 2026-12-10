@@ -10,10 +10,18 @@ enum class TransactionState
     Failed
 };
 
+enum class TransactionIsolation
+{
+    Default,
+    ReadCommitted
+};
+
 class ITransaction
 {
 public:
-	virtual void begin() = 0;
+    // Default preserves the caller's session isolation. An explicit override
+    // must be restored after a confirmed end, or the connection discarded.
+	virtual void begin(TransactionIsolation isolation = TransactionIsolation::Default) = 0;
 
 	virtual void commit() = 0;
 

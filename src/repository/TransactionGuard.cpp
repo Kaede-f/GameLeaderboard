@@ -3,9 +3,9 @@
 #include <stdexcept>
 #include "TransactionGuard.h"
 
-TransactionGuard::TransactionGuard(ITransaction& transaction) : transaction_(transaction)
+TransactionGuard::TransactionGuard(ITransaction& transaction, TransactionIsolation isolation) : transaction_(transaction)
 {
-	transaction_.begin();
+	transaction_.begin(isolation);
 }
 
 void TransactionGuard::commit()

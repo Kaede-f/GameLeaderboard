@@ -31,7 +31,7 @@ public:
     CommitFailure failCommit = CommitFailure::None;
     std::vector<std::string> calls;
 
-    void begin() override
+    void begin(TransactionIsolation = TransactionIsolation::Default) override
     {
         if (current != TransactionState::Idle) throw std::logic_error("already begun");
         ++begins;

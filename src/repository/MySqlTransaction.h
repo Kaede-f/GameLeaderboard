@@ -11,7 +11,7 @@ public:
 	explicit MySqlTransaction(MySqlConnection& db);
     ~MySqlTransaction() noexcept override;
 
-	void begin() override;
+	void begin(TransactionIsolation isolation = TransactionIsolation::Default) override;
 	void commit() override;
 	void rollback() override;
     TransactionState state() const noexcept override { return state_; }
@@ -25,7 +25,11 @@ private:
     void requireActive() const;
     bool serverAutoCommit();
     void setAutoCommitChecked(bool enabled);
-    void restoreAutoCommit();
+    sql::enum_transaction_isolation serverIsolation();
+    void setIsolationChecked(sql::enum_transaction_isolation isolation);
+    void restoreConnectionState();
 	MySqlConnection& db_;
     TransactionState state_ = TransactionState::Idle;
+    sql::enum_transaction_isolation originalIsolation_ = sql::TRANSACTION_NONE;
+    bool restoreIsolation_ = false;
 };

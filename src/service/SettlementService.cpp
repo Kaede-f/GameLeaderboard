@@ -2,10 +2,20 @@
 #include <algorithm>
 #include <exception>
 #include <cstdio>
+#include <typeinfo>
 
 #include "SettlementService.h"
 #include "RankCalculator.h"
 #include "repository/TransactionGuard.h"
+
+namespace
+{
+bool matchesRequest(const MatchSettlement& row, const SettlementRequest& request) noexcept
+{
+    return row.seasonId == request.seasonId && row.matchSequence == request.matchSequence &&
+        row.isWin == request.isWin && row.startTime == request.startTime && row.endTime == request.endTime;
+}
+} // namespace
 
 SettlementService::SettlementService(
     IPlayerRepository& repository,
@@ -36,19 +46,25 @@ SettlementResponse SettlementService::settle(const SettlementRequest& request, I
     // Do not begin/clean up or interpret a transaction left over from a caller.
     if (transaction.state() != TransactionState::Idle)
     {
+        std::fprintf(stderr, "[settlement] matchId=%lld uid=%d transaction_state=%d phase=precondition error=non_idle_transaction\n",
+            static_cast<long long>(request.matchId), request.uid, static_cast<int>(transaction.state()));
         response.status = SettlementStatus::DatabaseError;
         return response;
     }
 
+    const char* phase = "begin";
+    bool insertingHistory = false;
     try
     {
         // 2. 开启事务
-        TransactionGuard guard(transaction);
+        TransactionGuard guard(transaction, TransactionIsolation::ReadCommitted);
 
         // 3. 加锁读取玩家数据
+        phase = "player-lock";
         auto playerStats = repository_.getPlayerStatsForUpdate(request.uid, request.seasonId);
 
         // 4. 查询结算历史
+        phase = "history-current-read";
         auto settlement = matchSettlementRepository_.getSettlementForUpdate(request.matchId, request.uid);
 
         if (settlement.has_value())
@@ -58,11 +74,7 @@ SettlementResponse SettlementService::settle(const SettlementRequest& request, I
             const MatchSettlement& matchSettlement = settlement.value();
 
             // 不一致：返回 RequestConflict
-            if (matchSettlement.seasonId != request.seasonId ||
-                matchSettlement.matchSequence != request.matchSequence ||
-                matchSettlement.isWin != request.isWin ||
-                matchSettlement.startTime != request.startTime ||
-                matchSettlement.endTime != request.endTime)
+            if (!matchesRequest(matchSettlement, request))
             {
                 std::fprintf(stderr,
                     "[settlement] RequestConflict matchId=%lld uid=%d mismatches: season=%d sequence=%d win=%d start=%d end=%d\n",
@@ -84,6 +96,7 @@ SettlementResponse SettlementService::settle(const SettlementRequest& request, I
         }
 
         // 5. 赛季校验
+        phase = "season-read";
         std::optional<Season> season = seasonRepository_.getSeason(request.seasonId);
 
         if (!season.has_value())
@@ -137,6 +150,7 @@ SettlementResponse SettlementService::settle(const SettlementRequest& request, I
         playerSeasonStats.totalGames += 1;
 
         // 9. 更新玩家数据与写入历史
+        phase = "player-update";
         repository_.updatePlayerStats(playerSeasonStats);
 
         MatchSettlement matchSettlement{};
@@ -151,9 +165,13 @@ SettlementResponse SettlementService::settle(const SettlementRequest& request, I
         matchSettlement.scoreBefore = oldScore;
         matchSettlement.scoreAfter = playerSeasonStats.score;
 
+        phase = "history-insert";
+        insertingHistory = true;
         matchSettlementRepository_.insertSettlement(matchSettlement);
+        insertingHistory = false;
 
         // 10. 提交事务
+        phase = "commit";
         guard.commit();
 
         response.status = SettlementStatus::Success;
@@ -162,6 +180,35 @@ SettlementResponse SettlementService::settle(const SettlementRequest& request, I
     }
     catch (...)
     {
+        // Do not log what(): driver/free-form messages can contain endpoint,
+        // account, SQL or application secrets. Phase and exception type are safe.
+        const char* exceptionType = "non_standard_exception";
+        try { throw; }
+        catch (const std::exception& error) { exceptionType = typeid(error).name(); }
+        catch (...) {}
+        std::fprintf(stderr, "[settlement] matchId=%lld uid=%d transaction_state=%d phase=%s error_type=%s\n",
+            static_cast<long long>(request.matchId), request.uid, static_cast<int>(transaction.state()), phase, exceptionType);
+        if (insertingHistory && transaction.state() == TransactionState::RolledBack)
+        {
+            // Different request seasons lock different player rows. A concurrent
+            // immutable history row can therefore win the shared primary key.
+            // Only after a confirmed rollback/restoration is a fresh ordinary
+            // read safe here: no failed-transaction snapshot or pending writes.
+            try
+            {
+                const auto committed = matchSettlementRepository_.getSettlement(request.matchId, request.uid);
+                if (committed)
+                {
+                    response.status = matchesRequest(*committed, request)
+                        ? SettlementStatus::Success : SettlementStatus::RequestConflict;
+                    std::fprintf(stderr, "[settlement] matchId=%lld uid=%d transaction_state=%d phase=history-recheck result=%s\n",
+                        static_cast<long long>(request.matchId), request.uid, static_cast<int>(transaction.state()),
+                        response.status == SettlementStatus::Success ? "Success" : "RequestConflict");
+                    return response;
+                }
+            }
+            catch (...) {} // Preserve DatabaseError if connection restoration/read failed.
+        }
         // Committed means this call received COMMIT confirmation, even if
         // restoring the connection failed. CommitUnknown must never be Success.
         if (transaction.state() == TransactionState::Committed)

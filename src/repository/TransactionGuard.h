@@ -6,7 +6,8 @@ class TransactionGuard
 {
 public:
     // The transaction must outlive this guard; do not reuse it inside the scope.
-	explicit TransactionGuard(ITransaction& transaction);
+	explicit TransactionGuard(ITransaction& transaction,
+                              TransactionIsolation isolation = TransactionIsolation::Default);
 
 	void commit();
     bool isCommitted() const noexcept

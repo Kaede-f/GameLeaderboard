@@ -17,7 +17,7 @@ MySqlTransaction::~MySqlTransaction() noexcept
     }
 }
 
-void MySqlTransaction::begin()
+void MySqlTransaction::begin(TransactionIsolation isolation)
 {
     if (state_ != TransactionState::Idle)
         throw std::logic_error("Transaction is single-use; begin already called");
@@ -43,6 +43,12 @@ void MySqlTransaction::begin()
     }
     try
     {
+        if (isolation == TransactionIsolation::ReadCommitted)
+        {
+            originalIsolation_ = serverIsolation();
+            restoreIsolation_ = originalIsolation_ != sql::TRANSACTION_READ_COMMITTED;
+            setIsolationChecked(sql::TRANSACTION_READ_COMMITTED);
+        }
         setAutoCommitChecked(false);
         state_ = TransactionState::Active;
     }
@@ -70,7 +76,7 @@ void MySqlTransaction::commit()
         throw;
     }
     state_ = TransactionState::Committed;
-    restoreAutoCommit();
+    restoreConnectionState();
 }
 
 void MySqlTransaction::rollback()
@@ -91,7 +97,7 @@ void MySqlTransaction::rollback()
         throw;
     }
     state_ = TransactionState::RolledBack;
-    restoreAutoCommit();
+    restoreConnectionState();
 }
 
 void MySqlTransaction::requireActive() const
@@ -100,11 +106,16 @@ void MySqlTransaction::requireActive() const
         throw std::logic_error("Transaction is not active");
 }
 
-void MySqlTransaction::restoreAutoCommit()
+void MySqlTransaction::restoreConnectionState()
 {
     try
     {
         setAutoCommitChecked(true);
+        if (restoreIsolation_)
+        {
+            setIsolationChecked(originalIsolation_);
+            restoreIsolation_ = false;
+        }
         db_.releaseTransaction();
     }
     catch (...)
@@ -112,8 +123,8 @@ void MySqlTransaction::restoreAutoCommit()
         // SQL COMMIT/ROLLBACK has already succeeded. Preserve its outcome.
         db_.invalidate();
         std::fputs(state_ == TransactionState::Committed
-            ? "[transaction] commit confirmed; autocommit restore failed; connection invalidated\n"
-            : "[transaction] rollback confirmed; autocommit restore failed; connection invalidated\n", stderr);
+            ? "[transaction] commit confirmed; connection restore failed; connection invalidated\n"
+            : "[transaction] rollback confirmed; connection restore failed; connection invalidated\n", stderr);
         throw;
     }
 }
@@ -134,4 +145,24 @@ void MySqlTransaction::setAutoCommitChecked(bool enabled)
     db_.getConnection().setAutoCommit(enabled);
     if (serverAutoCommit() != enabled)
         throw std::runtime_error("MySQL session autocommit differs from requested state");
+}
+
+sql::enum_transaction_isolation MySqlTransaction::serverIsolation()
+{
+    std::unique_ptr<sql::Statement> stmt(db_.getConnection().createStatement());
+    std::unique_ptr<sql::ResultSet> row(stmt->executeQuery("SELECT @@SESSION.transaction_isolation"));
+    if (!row->next()) throw std::runtime_error("Cannot verify MySQL session isolation");
+    const auto value = row->getString(1);
+    if (value == "READ-UNCOMMITTED") return sql::TRANSACTION_READ_UNCOMMITTED;
+    if (value == "READ-COMMITTED") return sql::TRANSACTION_READ_COMMITTED;
+    if (value == "REPEATABLE-READ") return sql::TRANSACTION_REPEATABLE_READ;
+    if (value == "SERIALIZABLE") return sql::TRANSACTION_SERIALIZABLE;
+    throw std::runtime_error("Unsupported MySQL session isolation");
+}
+
+void MySqlTransaction::setIsolationChecked(sql::enum_transaction_isolation isolation)
+{
+    db_.getConnection().setTransactionIsolation(isolation);
+    if (serverIsolation() != isolation)
+        throw std::runtime_error("MySQL session isolation differs from requested state");
 }

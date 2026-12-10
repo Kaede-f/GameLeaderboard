@@ -142,10 +142,11 @@ public:
     FakeSettlementTransaction(std::vector<std::string>& trace, FakePlayerRepository& players,
                               FakeMatchSettlementRepository& history)
         : trace_(trace), players_(players), history_(history) {}
-    void begin() override
+    void begin(TransactionIsolation isolation = TransactionIsolation::Default) override
     {
         if (current != TransactionState::Idle) throw std::logic_error("Fake transaction is not Idle");
         trace_.push_back("tx.begin");
+        lastIsolation = isolation;
         if (failBegin) { current = TransactionState::Failed; throw std::runtime_error("Injected begin failure"); }
         playerSnapshot_ = players_.rows;
         historySnapshot_ = history_.rows;
@@ -174,6 +175,7 @@ public:
     TransactionState current = TransactionState::Idle;
     CommitFailure failure = CommitFailure::None;
     bool failBegin = false;
+    TransactionIsolation lastIsolation = TransactionIsolation::Default;
 private:
     std::vector<std::string>& trace_;
     FakePlayerRepository& players_;
