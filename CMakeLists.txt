@@ -32,8 +32,17 @@ add_executable(GameLeaderboard
   src/service/RankingEncoder.cpp
   src/repository/MySqlConnection.cpp
   src/repository/MySqlConnection.h
+  src/repository/MySqlTransaction.cpp
+  src/repository/MySqlTransaction.h
+  src/repository/ITransaction.h
+  src/repository/TransactionGuard.cpp
+  src/repository/TransactionGuard.h
   src/repository/MySqlPlayerRepository.cpp
   src/repository/MySqlSeasonRepository.cpp
+  src/repository/MySqlMatchSettlementRepository.cpp
+  src/repository/MySqlMatchSettlementRepository.h
+  src/repository/IMatchSettlementRepository.h
+  src/model/MatchSettlement.h
   src/repository/MySqlSeasonRepository.h
   src/repository/ISeasonRepository.h
   src/model/Season.h
@@ -113,6 +122,7 @@ set_tests_properties(MySqlSeasonRepositoryIntegrationTest PROPERTIES
 add_executable(SettlementServiceTest
     tests/SettlementServiceTest.cpp
     src/service/SettlementService.cpp
+    src/repository/TransactionGuard.cpp
     src/service/RankCalculator.cpp)
 target_include_directories(SettlementServiceTest PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 add_test(NAME SettlementServiceTest COMMAND SettlementServiceTest)
@@ -124,6 +134,9 @@ add_executable(SettlementServiceMySqlIntegrationTest
     src/service/RankCalculator.cpp
     src/repository/MySqlConnection.cpp
     src/repository/MySqlPlayerRepository.cpp
+    src/repository/MySqlMatchSettlementRepository.cpp
+    src/repository/MySqlTransaction.cpp
+    src/repository/TransactionGuard.cpp
     src/repository/MySqlSeasonRepository.cpp)
 target_include_directories(SettlementServiceMySqlIntegrationTest PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_compile_definitions(SettlementServiceMySqlIntegrationTest PRIVATE GL_SQL_DIRECTORY="${CMAKE_CURRENT_SOURCE_DIR}/sql")
@@ -131,4 +144,84 @@ target_link_libraries(SettlementServiceMySqlIntegrationTest PRIVATE ${GAMELEADER
 add_test(NAME SettlementServiceMySqlIntegrationTest COMMAND SettlementServiceMySqlIntegrationTest)
 set_tests_properties(SettlementServiceMySqlIntegrationTest PROPERTIES
     LABELS "integration;mysql;settlement" SKIP_RETURN_CODE 77 TIMEOUT 180
+    RESOURCE_LOCK gl004_mysql RUN_SERIAL TRUE)
+
+# Creates separate fresh/legacy fixture schemas; never migrates a caller's database.
+add_executable(MatchSettlementsMigrationIntegrationTest
+    tests/MatchSettlementsMigrationIntegrationTest.cpp)
+target_include_directories(MatchSettlementsMigrationIntegrationTest PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_compile_definitions(MatchSettlementsMigrationIntegrationTest PRIVATE
+    GL_SQL_DIRECTORY="${CMAKE_CURRENT_SOURCE_DIR}/sql"
+    GL_FIXTURE_DIRECTORY="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
+target_link_libraries(MatchSettlementsMigrationIntegrationTest PRIVATE ${GAMELEADERBOARD_MYSQL_TARGET})
+add_test(NAME MatchSettlementsMigrationIntegrationTest COMMAND MatchSettlementsMigrationIntegrationTest)
+set_tests_properties(MatchSettlementsMigrationIntegrationTest PROPERTIES
+    LABELS "integration;mysql;migration" SKIP_RETURN_CODE 77 TIMEOUT 180
+    RESOURCE_LOCK gl004_mysql RUN_SERIAL TRUE)
+
+add_executable(MySqlMatchSettlementRepositoryIntegrationTest
+    tests/MySqlMatchSettlementRepositoryIntegrationTest.cpp
+    src/repository/MySqlConnection.cpp
+    src/repository/MySqlMatchSettlementRepository.cpp)
+target_include_directories(MySqlMatchSettlementRepositoryIntegrationTest PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_compile_definitions(MySqlMatchSettlementRepositoryIntegrationTest PRIVATE
+    GL_SQL_DIRECTORY="${CMAKE_CURRENT_SOURCE_DIR}/sql")
+target_link_libraries(MySqlMatchSettlementRepositoryIntegrationTest PRIVATE ${GAMELEADERBOARD_MYSQL_TARGET})
+add_test(NAME MySqlMatchSettlementRepositoryIntegrationTest COMMAND MySqlMatchSettlementRepositoryIntegrationTest)
+set_tests_properties(MySqlMatchSettlementRepositoryIntegrationTest PROPERTIES
+    LABELS "integration;mysql;settlement;history" SKIP_RETURN_CODE 77 TIMEOUT 180
+    RESOURCE_LOCK gl004_mysql RUN_SERIAL TRUE)
+
+add_executable(TransactionGuardTest tests/TransactionGuardTest.cpp src/repository/TransactionGuard.cpp)
+target_include_directories(TransactionGuardTest PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+add_test(NAME TransactionGuardTest COMMAND TransactionGuardTest)
+set_tests_properties(TransactionGuardTest PROPERTIES LABELS "unit;no_database;transaction" TIMEOUT 10)
+
+add_executable(MySqlTransactionIntegrationTest
+    tests/MySqlTransactionIntegrationTest.cpp
+    src/repository/MySqlConnection.cpp
+    src/repository/MySqlTransaction.cpp
+    src/repository/TransactionGuard.cpp
+    src/repository/MySqlPlayerRepository.cpp
+    src/repository/MySqlMatchSettlementRepository.cpp)
+target_include_directories(MySqlTransactionIntegrationTest PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_compile_definitions(MySqlTransactionIntegrationTest PRIVATE GL_SQL_DIRECTORY="${CMAKE_CURRENT_SOURCE_DIR}/sql")
+target_link_libraries(MySqlTransactionIntegrationTest PRIVATE ${GAMELEADERBOARD_MYSQL_TARGET})
+add_test(NAME MySqlTransactionIntegrationTest COMMAND MySqlTransactionIntegrationTest)
+set_tests_properties(MySqlTransactionIntegrationTest PROPERTIES
+    LABELS "integration;mysql;transaction" SKIP_RETURN_CODE 77 TIMEOUT 180
+    RESOURCE_LOCK gl004_mysql RUN_SERIAL TRUE)
+
+find_package(Threads REQUIRED)
+add_executable(MySqlLockingReadIntegrationTest
+    tests/MySqlLockingReadIntegrationTest.cpp
+    src/repository/MySqlConnection.cpp
+    src/repository/MySqlTransaction.cpp
+    src/repository/TransactionGuard.cpp
+    src/repository/MySqlPlayerRepository.cpp
+    src/repository/MySqlMatchSettlementRepository.cpp)
+target_include_directories(MySqlLockingReadIntegrationTest PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_compile_definitions(MySqlLockingReadIntegrationTest PRIVATE GL_SQL_DIRECTORY="${CMAKE_CURRENT_SOURCE_DIR}/sql")
+target_link_libraries(MySqlLockingReadIntegrationTest PRIVATE ${GAMELEADERBOARD_MYSQL_TARGET} Threads::Threads)
+add_test(NAME MySqlLockingReadIntegrationTest COMMAND MySqlLockingReadIntegrationTest)
+set_tests_properties(MySqlLockingReadIntegrationTest PROPERTIES
+    LABELS "integration;mysql;locking" SKIP_RETURN_CODE 77 TIMEOUT 90
+    RESOURCE_LOCK gl004_mysql RUN_SERIAL TRUE)
+
+add_executable(SettlementReliabilityMySqlTest
+    tests/SettlementReliabilityMySqlTest.cpp
+    src/service/SettlementService.cpp
+    src/service/RankCalculator.cpp
+    src/repository/MySqlConnection.cpp
+    src/repository/MySqlTransaction.cpp
+    src/repository/TransactionGuard.cpp
+    src/repository/MySqlPlayerRepository.cpp
+    src/repository/MySqlSeasonRepository.cpp
+    src/repository/MySqlMatchSettlementRepository.cpp)
+target_include_directories(SettlementReliabilityMySqlTest PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_compile_definitions(SettlementReliabilityMySqlTest PRIVATE GL_SQL_DIRECTORY="${CMAKE_CURRENT_SOURCE_DIR}/sql")
+target_link_libraries(SettlementReliabilityMySqlTest PRIVATE ${GAMELEADERBOARD_MYSQL_TARGET} Threads::Threads)
+add_test(NAME SettlementReliabilityMySqlTest COMMAND SettlementReliabilityMySqlTest)
+set_tests_properties(SettlementReliabilityMySqlTest PROPERTIES
+    LABELS "integration;mysql;settlement;reliability" SKIP_RETURN_CODE 77 TIMEOUT 120
     RESOURCE_LOCK gl004_mysql RUN_SERIAL TRUE)

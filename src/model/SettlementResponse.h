@@ -10,7 +10,8 @@ enum class SettlementStatus
 	SeasonNotFound,
 	SeasonArchived,
 	UnexpectedSequence,
-	DatabaseError
+	DatabaseError,
+    RequestConflict // Same (matchId,uid), but one of the five request fields differs.
 };
 
 struct SettlementResponse

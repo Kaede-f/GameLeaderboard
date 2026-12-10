@@ -1,5 +1,7 @@
 #include "repository/MySqlPlayerRepository.h"
 #include "repository/MySqlSeasonRepository.h"
+#include "repository/MySqlMatchSettlementRepository.h"
+#include "repository/MySqlTransaction.h"
 #include "service/SettlementService.h"
 #include "support/SettlementTestSupport.h"
 
@@ -135,6 +137,7 @@ class FaultingPlayerRepository final : public IPlayerRepository
     enum class Mode
     {
         CloseBeforeWrite,
+        CloseBeforeRead,
         ThrowAfterWrite
     };
     FaultingPlayerRepository(MySqlPlayerRepository &inner, MySqlConnection &db, Mode mode)
@@ -144,6 +147,11 @@ class FaultingPlayerRepository final : public IPlayerRepository
     std::optional<PlayerSeasonStats> getPlayerStats(int uid, int season) override
     {
         return inner_.getPlayerStats(uid, season);
+    }
+    std::optional<PlayerSeasonStats> getPlayerStatsForUpdate(int uid, int season) override
+    {
+        if (mode_ == Mode::CloseBeforeRead) db_.getConnection().close();
+        return inner_.getPlayerStatsForUpdate(uid, season);
     }
     void insertPlayerStats(const PlayerSeasonStats &) override
     {
@@ -156,7 +164,7 @@ class FaultingPlayerRepository final : public IPlayerRepository
             db_.getConnection().close();
         inner_.updatePlayerStats(row);
         if (mode_ == Mode::ThrowAfterWrite)
-            throw std::runtime_error("Injected acknowledgement failure after successful autocommit");
+            throw std::runtime_error("Injected exception after transactional update");
     }
     int updates = 0;
 
@@ -166,19 +174,72 @@ class FaultingPlayerRepository final : public IPlayerRepository
     Mode mode_;
 };
 
+class ClosingSeasonRepository final : public ISeasonRepository
+{
+public:
+    ClosingSeasonRepository(MySqlSeasonRepository& inner, MySqlConnection& db) : inner_(inner), db_(db) {}
+    std::optional<Season> getSeason(int id) override
+    {
+        db_.getConnection().close();
+        return inner_.getSeason(id);
+    }
+private:
+    MySqlSeasonRepository& inner_;
+    MySqlConnection& db_;
+};
+
+class ClosingHistoryRepository final : public IMatchSettlementRepository
+{
+public:
+    ClosingHistoryRepository(MySqlMatchSettlementRepository& inner, MySqlConnection& db) : inner_(inner), db_(db) {}
+    std::optional<MatchSettlement> getSettlement(std::int64_t id, int uid) override { return inner_.getSettlement(id, uid); }
+    std::optional<MatchSettlement> getSettlementForUpdate(std::int64_t id, int uid) override
+    {
+        return inner_.getSettlementForUpdate(id, uid);
+    }
+    void insertSettlement(const MatchSettlement& row) override
+    {
+        inner_.insertSettlement(row);
+        db_.getConnection().close(); // Before COMMIT, not a real lost acknowledgment.
+    }
+private:
+    MySqlMatchSettlementRepository& inner_;
+    MySqlConnection& db_;
+};
+
+void historyEqual(const std::optional<MatchSettlement>& actual, const MatchSettlement& expected)
+{
+    require(actual && actual->matchId == expected.matchId && actual->uid == expected.uid &&
+        actual->seasonId == expected.seasonId && actual->matchSequence == expected.matchSequence &&
+        actual->isWin == expected.isWin && actual->startTime == expected.startTime && actual->endTime == expected.endTime &&
+        actual->scoreBefore == expected.scoreBefore && actual->scoreAfter == expected.scoreAfter, "History payload mismatch");
+}
+
 void runCases(Tests &tests, const Config &config, const std::string &schema, sql::Connection &admin,
               Rows &expected)
 {
     MySqlConnection db(config.host, config.user, config.password, schema);
     MySqlPlayerRepository players(db);
     MySqlSeasonRepository seasons(db);
-    SettlementService service(players, seasons);
+    MySqlMatchSettlementRepository history(db);
+    SettlementService service(players, seasons, history);
+    const auto settle = [&](const SettlementRequest& req) {
+        MySqlTransaction transaction(db); // Fresh per call, same connection as all repositories.
+        return service.settle(req, transaction);
+    };
+    std::map<std::pair<std::int64_t, int>, MatchSettlement> histories;
     auto success = [&](const std::string &name, const SettlementRequest &req, const PlayerSeasonStats &row) {
         expected[{row.uid, row.seasonId}] = row;
         tests.run(name, [&] {
             const auto others = otherPlayers(admin, req.uid, req.seasonId);
-            responseIs(service.settle(req), req.matchId, req.uid, SettlementStatus::Success);
+            const auto before = players.getPlayerStats(req.uid, req.seasonId);
+            require(before.has_value(), "Fixture player missing");
+            responseIs(settle(req), req.matchId, req.uid, SettlementStatus::Success);
             readEqual(players, row);
+            const MatchSettlement recorded{req.matchId, req.uid, req.seasonId, req.matchSequence, req.isWin,
+                                            req.startTime, req.endTime, before->score, row.score};
+            historyEqual(history.getSettlement(req.matchId, req.uid), recorded);
+            histories[{req.matchId, req.uid}] = recorded;
             require(otherPlayers(admin, req.uid, req.seasonId) == others,
                     "Other player/season record changed");
         });
@@ -217,7 +278,7 @@ void runCases(Tests &tests, const Config &config, const std::string &schema, sql
     auto reject = [&](const std::string &name, const SettlementRequest &q, SettlementStatus status) {
         tests.run(name, [&] {
             const auto before = snapshot(admin);
-            responseIs(service.settle(q), q.matchId, q.uid, status);
+            responseIs(settle(q), q.matchId, q.uid, status);
             require(snapshot(admin) == before, "Rejected validation changed a table");
         });
     };
@@ -234,26 +295,42 @@ void runCases(Tests &tests, const Config &config, const std::string &schema, sql
     reject("mysql/reject-basic-invalid", req, SettlementStatus::InvalidRequest);
     reject("mysql/reject-gap-sequence", request(playerA, 1, 12, true, 9006, s1Start + 400),
            SettlementStatus::UnexpectedSequence);
-    reject("mysql/reject-repeated-sequence-not-replay", last, SettlementStatus::UnexpectedSequence);
+    reject("mysql/replay-same-request-without-write", last, SettlementStatus::Success);
+    for (const int field : {0, 1, 2, 3, 4})
+    {
+        auto conflict = last;
+        if (field == 0) ++conflict.seasonId;
+        if (field == 1) ++conflict.matchSequence;
+        if (field == 2) conflict.isWin = !conflict.isWin;
+        if (field == 3) ++conflict.startTime;
+        if (field == 4) ++conflict.endTime;
+        reject("mysql/conflict-field/" + std::to_string(field), conflict, SettlementStatus::RequestConflict);
+    }
 
     const auto errorRequest = request(errorPlayer, 1, 1, true, 9101, s1Start + 500);
     tests.run("mysql/exception-season-closed-connection", [&] {
         const auto before = snapshot(admin);
         MySqlConnection closed(config.host, config.user, config.password, schema);
-        MySqlSeasonRepository failedSeason(closed);
-        closed.getConnection().close();
-        SettlementService failed(players, failedSeason);
-        responseIs(failed.settle(errorRequest), errorRequest.matchId, errorPlayer,
+        MySqlPlayerRepository p(closed);
+        MySqlSeasonRepository s(closed);
+        MySqlMatchSettlementRepository h(closed);
+        ClosingSeasonRepository failedSeason(s, closed);
+        SettlementService failed(p, failedSeason, h);
+        MySqlTransaction tx(closed);
+        responseIs(failed.settle(errorRequest, tx), errorRequest.matchId, errorPlayer,
                    SettlementStatus::DatabaseError);
         require(snapshot(admin) == before, "Known pre-query failure changed data");
     });
     tests.run("mysql/exception-player-closed-connection", [&] {
         const auto before = snapshot(admin);
         MySqlConnection closed(config.host, config.user, config.password, schema);
-        MySqlPlayerRepository failedPlayer(closed);
-        closed.getConnection().close();
-        SettlementService failed(failedPlayer, seasons);
-        responseIs(failed.settle(errorRequest), errorRequest.matchId, errorPlayer,
+        MySqlPlayerRepository p(closed);
+        MySqlSeasonRepository s(closed);
+        MySqlMatchSettlementRepository h(closed);
+        FaultingPlayerRepository failedPlayer(p, closed, FaultingPlayerRepository::Mode::CloseBeforeRead);
+        SettlementService failed(failedPlayer, s, h);
+        MySqlTransaction tx(closed);
+        responseIs(failed.settle(errorRequest, tx), errorRequest.matchId, errorPlayer,
                    SettlementStatus::DatabaseError);
         require(snapshot(admin) == before, "Known pre-query failure changed data");
     });
@@ -261,30 +338,86 @@ void runCases(Tests &tests, const Config &config, const std::string &schema, sql
         const auto before = snapshot(admin);
         MySqlConnection connection(config.host, config.user, config.password, schema);
         MySqlPlayerRepository inner(connection);
+        MySqlSeasonRepository s(connection);
+        MySqlMatchSettlementRepository h(connection);
         FaultingPlayerRepository fault(inner, connection, FaultingPlayerRepository::Mode::CloseBeforeWrite);
-        SettlementService failed(fault, seasons);
-        responseIs(failed.settle(errorRequest), errorRequest.matchId, errorPlayer,
+        SettlementService failed(fault, s, h);
+        MySqlTransaction tx(connection);
+        responseIs(failed.settle(errorRequest, tx), errorRequest.matchId, errorPlayer,
                    SettlementStatus::DatabaseError);
         require(fault.updates == 1, "Expected one failed update attempt");
         require(snapshot(admin) == before, "Controlled failure before preparing UPDATE changed data");
     });
     FaultingPlayerRepository afterWrite(players, db, FaultingPlayerRepository::Mode::ThrowAfterWrite);
-    SettlementService ambiguous(afterWrite, seasons);
-    expected[{errorPlayer, 1}] = {errorPlayer, 1, 51, 1, 1, errorRequest.endTime, 51};
-    tests.run("mysql/exception-after-real-autocommit-write", [&] {
-        const auto others = otherPlayers(admin, errorPlayer, 1);
-        responseIs(ambiguous.settle(errorRequest), errorRequest.matchId, errorPlayer,
+    SettlementService failedWrite(afterWrite, seasons, history);
+    tests.run("mysql/exception-after-transactional-update-rolls-back", [&] {
+        const auto before = snapshot(admin);
+        MySqlTransaction tx(db);
+        responseIs(failedWrite.settle(errorRequest, tx), errorRequest.matchId, errorPlayer,
                    SettlementStatus::DatabaseError);
         readEqual(players, expected.at({errorPlayer, 1}));
-        require(afterWrite.updates == 1, "Expected one committed update followed by injected error");
-        require(otherPlayers(admin, errorPlayer, 1) == others, "Injected error changed another player");
+        require(afterWrite.updates == 1 && tx.state() == TransactionState::RolledBack, "Missing transaction rollback");
+        require(snapshot(admin) == before, "Failed transactional update polluted data");
     });
-    tests.run("mysql/ambiguous-write-retry-is-not-idempotent-replay", [&] {
+    success("mysql/fresh-retry-after-rollback", errorRequest,
+            {errorPlayer, 1, 51, 1, 1, errorRequest.endTime, 51});
+
+    tests.run("mysql/replay-after-archive", [&] {
+        execute(admin, "UPDATE seasons SET status=2 WHERE season_id=1");
+        try
+        {
+            const auto before = snapshot(admin);
+            responseIs(settle(last), last.matchId, last.uid, SettlementStatus::Success);
+            require(snapshot(admin) == before, "Archived replay changed data");
+        }
+        catch (...) { execute(admin, "UPDATE seasons SET status=0 WHERE season_id=1"); throw; }
+        execute(admin, "UPDATE seasons SET status=0 WHERE season_id=1");
+    });
+    tests.run("mysql/used-committed-transaction-must-not-succeed", [&] {
+        MySqlTransaction old(db);
+        old.begin();
+        old.commit();
         const auto before = snapshot(admin);
-        responseIs(ambiguous.settle(errorRequest), errorRequest.matchId, errorPlayer,
-                   SettlementStatus::UnexpectedSequence);
-        require(afterWrite.updates == 1 && snapshot(admin) == before,
-                "Repeat changed state after ambiguous write");
+        responseIs(service.settle(last, old), last.matchId, last.uid, SettlementStatus::DatabaseError);
+        require(snapshot(admin) == before && old.state() == TransactionState::Committed, "Old transaction was reused");
+    });
+    const auto restoredRequest = request(errorPlayer, 1, 2, true, 9201, s1Start + 600);
+    tests.run("mysql/confirmed-commit-restore-failure-is-success", [&] {
+        MySqlConnection connection(config.host, config.user, config.password, schema);
+        MySqlPlayerRepository p(connection);
+        MySqlSeasonRepository s(connection);
+        MySqlMatchSettlementRepository h(connection);
+        SettlementService operation(p, s, h);
+        MySqlTransaction tx(connection);
+        execute(connection.getConnection(), "SET SESSION completion_type=2");
+        responseIs(operation.settle(restoredRequest, tx), restoredRequest.matchId, errorPlayer, SettlementStatus::Success);
+        require(tx.state() == TransactionState::Committed && !connection.isUsable(), "Confirmed outcome lost");
+        expected[{errorPlayer, 1}] = {errorPlayer, 1, 52, 2, 2, restoredRequest.endTime, 52};
+        readEqual(players, expected.at({errorPlayer, 1}));
+        const MatchSettlement row{9201, errorPlayer, 1, 2, true, restoredRequest.startTime, restoredRequest.endTime, 51, 52};
+        historyEqual(history.getSettlement(9201, errorPlayer), row);
+        histories[{9201, errorPlayer}] = row;
+    });
+    tests.run("mysql/commit-exception-unknown-is-database-error", [&] {
+        const auto before = snapshot(admin);
+        MySqlConnection connection(config.host, config.user, config.password, schema);
+        MySqlPlayerRepository p(connection);
+        MySqlSeasonRepository s(connection);
+        MySqlMatchSettlementRepository h(connection);
+        ClosingHistoryRepository closeAfterInsert(h, connection);
+        SettlementService operation(p, s, closeAfterInsert);
+        MySqlTransaction tx(connection);
+        const auto q = request(errorPlayer, 1, 3, true, 9301, s1Start + 700);
+        responseIs(operation.settle(q, tx), q.matchId, q.uid, SettlementStatus::DatabaseError);
+        require(tx.state() == TransactionState::CommitUnknown && !connection.isUsable(), "Unknown commit claimed success/reuse");
+        require(snapshot(admin) == before, "Controlled pre-commit close persisted partial data");
+    });
+    tests.run("mysql/all-success-histories-match-and-persist", [&] {
+        MySqlConnection reconnected(config.host, config.user, config.password, schema);
+        MySqlMatchSettlementRepository reader(reconnected);
+        require(scalar(admin, "SELECT COUNT(*) FROM match_settlements") == std::to_string(histories.size()),
+                "Unexpected history row count");
+        for (const auto& [key, row] : histories) historyEqual(reader.getSettlement(key.first, key.second), row);
     });
 }
 } // namespace
@@ -354,13 +487,11 @@ int main()
             for (const auto &[key, row] : expected)
                 readEqual(repo, row);
         });
-        tests.run("mysql/canonical-constraints-and-no-gl006-history", [&] {
-            require(scalar(*admin, "SELECT COUNT(*) FROM match_settlements") == "0",
-                    "GL-006 history must not be implemented by tests");
+        tests.run("mysql/canonical-constraints-retained", [&] {
             require(scalar(*admin,
                            "SELECT COUNT(*) FROM information_schema.table_constraints WHERE "
                            "constraint_schema=DATABASE() AND constraint_type='CHECK' AND enforced='YES'") ==
-                        "15",
+                        "16",
                     "Canonical constraints changed");
         });
     }

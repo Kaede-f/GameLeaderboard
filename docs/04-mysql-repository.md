@@ -10,9 +10,9 @@
 | --- | --- | --- |
 | `seasons` | 正数 `season_id` 主键 | `start_time>0`、`end_time>start_time`；status 默认 0，只允许 0/1/2 |
 | `player_season_stats` | `(uid,season_id)` 联合主键；season_id 辅助索引及外键 | UID `[100000000,199999999]`；score `[0,735]`；`0<=wins<=total_games`；`score<=highest_score<=735` |
-| `match_settlements` | `(match_id,uid)` 联合主键；`(uid,season_id)` 联合外键及索引 | match_id 正数；is_win 只能 0/1；`end_time>start_time>0`；前后积分均 `[0,735]` |
+| `match_settlements` | `(match_id,uid)` 联合主键；`(uid,season_id)` 联合外键；`(uid,season_id,match_sequence)` 唯一索引 | match_id 为正 BIGINT；match_sequence 为正 INT；is_win 只能 0/1；`end_time>start_time>0`；前后积分均 `[0,735]` |
 
-时间为 BIGINT 秒级 Unix 时间戳。仅 `score_reached_at` 可为 NULL：零场次必须 NULL；有场次必须非 NULL 且大于 0。CHECK 显式包含 `IS NOT NULL`，避免 SQL UNKNOWN 使非法 NULL 通过。其他 18 个字段均 NOT NULL；积分、胜场、场次、最高积分默认 0。CHECK 共 15 个，外键共 2 个，不设置级联行为。
+时间为 BIGINT 秒级 Unix 时间戳。仅 `score_reached_at` 可为 NULL：零场次必须 NULL；有场次必须非 NULL 且大于 0。CHECK 显式包含 `IS NOT NULL`，避免 SQL UNKNOWN 使非法 NULL 通过。GL-006-T01 后其他 19 个字段均 NOT NULL；积分、胜场、场次、最高积分默认 0。CHECK 共 16 个，外键共 2 个，不设置级联行为。唯一索引以 `(uid,season_id)` 为左前缀，同时支撑联合外键和原查询，移除冗余普通索引；它不保证序列连续。迁移方法与实测见 [GL-006-T01 报告](09-gl006-t01-schema-upgrade.md)。
 
 要求真实 MySQL >=8.0.16，以强制执行 CHECK。测试还要求严格 SQL 模式，防止类型错误被隐式转换为合法值。测试仅检查会话模式，不修改服务器配置。参考：[MySQL CHECK 约束](https://dev.mysql.com/doc/refman/8.0/en/create-table-check-constraints.html)。本轮不新增比赛结算业务，match_settlements 仅验证 DDL 与约束。
 
@@ -85,6 +85,6 @@ ctest --test-dir out/build/x64-release -LE integration --verbose --output-on-fai
 
 辅助脚本仅读取进程变量；Windows 下缺失时从用户变量补充到当前进程，避免已打开的终端环境过旧。不会修改持久环境。脚本额外检查 CTest 的 skip，避免 CTest 总退出码为 0 却没有执行数据库测试。VS Test Explorer/CTest 同样在运行时读取 IDE 进程环境，用户变量刚变动时应重新打开 IDE，或使用该脚本。
 
-测试覆盖 SELECT 完整字段、不存在、NULL/非 NULL；INSERT/UPDATE 正常与非法边界、重复键、不存在及失败后恢复；跨赛季隔离、销毁连接后的持久化、15 项 CHECK、18 项 NOT NULL、主外键、索引和默认值、脚本重跑不覆盖，以及三种 CLIENT_FOUND_ROWS 模式。每次拒绝写入都比较三张表的完整快照。SQL 脚本执行器仅支持本项目当前逐句 SQL 和整行注释；未来加入存储过程、DELIMITER 或字符串内分号时需调整测试执行方式。
+测试覆盖 SELECT 完整字段、不存在、NULL/非 NULL；INSERT/UPDATE 正常与非法边界、重复键、不存在及失败后恢复；跨赛季隔离、销毁连接后的持久化、当前 16 项 CHECK、19 项 NOT NULL、主外键、索引和默认值、脚本重跑不覆盖，以及三种 CLIENT_FOUND_ROWS 模式。GL-004 历史报告中的 15/18 对应当时表结构，GL-006-T01 新增一列及一项 CHECK。每次拒绝写入都比较三张表的完整快照。SQL 脚本执行器仅支持本项目当前逐句 SQL 和整行注释；未来加入存储过程、DELIMITER 或字符串内分号时需调整测试执行方式。
 
 真实执行数量、首轮测试问题、修复后的结果和未验证范围见 [本轮验收报告](05-gl004-validation-report.md)，原始日志位于 `out/gl004-repository-validation/`。

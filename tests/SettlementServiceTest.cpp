@@ -16,7 +16,20 @@ struct Fixture
     std::vector<std::string> trace;
     FakePlayerRepository players{trace};
     FakeSeasonRepository seasons{trace};
-    SettlementService service{players, seasons};
+    FakeMatchSettlementRepository history{trace};
+    SettlementService service{players, seasons, history};
+    FakeSettlementTransaction::CommitFailure commitFailure = FakeSettlementTransaction::CommitFailure::None;
+    TransactionState lastState = TransactionState::Idle;
+    SettlementResponse settle()
+    {
+        FakeSettlementTransaction transaction(trace, players, history);
+        transaction.failure = commitFailure;
+        auto result = service.settle(request, transaction);
+        if (transaction.state() != TransactionState::Idle)
+            require(transaction.lastIsolation == TransactionIsolation::ReadCommitted, "Service must request RC");
+        lastState = transaction.state();
+        return result;
+    }
     SettlementRequest request{88, 100000001, 1, 11, true, 1500, 1600};
     Fixture()
     {
@@ -40,16 +53,21 @@ void unchanged(const std::map<PlayerKey, PlayerSeasonStats> &actual,
 void rejected(Fixture &f, SettlementStatus expected, int seasonReads, int playerReads)
 {
     const auto before = f.players.rows;
-    responseIs(f.service.settle(f.request), f.request.matchId, f.request.uid, expected);
+    responseIs(f.settle(), f.request.matchId, f.request.uid, expected);
     require(f.seasons.reads == seasonReads && f.players.reads == playerReads,
             "Wrong query count/early return");
     require(f.players.updates == 0 && f.players.inserts == 0, "Rejected request performed a player write");
     std::vector<std::string> expectedTrace;
-    if (seasonReads)
-        expectedTrace.push_back("season.get");
     if (playerReads)
+    {
+        expectedTrace.push_back("tx.begin");
         expectedTrace.push_back("player.get");
+        if (!f.players.throwOnRead) expectedTrace.push_back("history.get");
+    }
+    if (seasonReads) expectedTrace.push_back("season.get");
+    if (playerReads) expectedTrace.push_back("tx.rollback");
     require(f.trace == expectedTrace, "Unexpected repository call order");
+    require(f.players.lockingReads == playerReads && f.history.inserts == 0, "Incorrect locking/write path");
     if (seasonReads)
         require(f.seasons.lastRead == f.request.seasonId, "Wrong season query key");
     if (playerReads)
@@ -60,8 +78,9 @@ void rejected(Fixture &f, SettlementStatus expected, int seasonReads, int player
 void succeeded(Fixture &f, const PlayerSeasonStats &expected)
 {
     const auto before = f.players.rows;
-    responseIs(f.service.settle(f.request), f.request.matchId, f.request.uid, SettlementStatus::Success);
-    require(f.trace == std::vector<std::string>{"season.get", "player.get", "player.update"},
+    responseIs(f.settle(), f.request.matchId, f.request.uid, SettlementStatus::Success);
+    require(f.trace == std::vector<std::string>{"tx.begin", "player.get", "history.get", "season.get",
+                                               "player.update", "history.insert", "tx.commit"},
             "Wrong successful call order");
     require(f.seasons.reads == 1 && f.players.reads == 1 && f.players.updates == 1 && f.players.inserts == 0,
             "Expected exactly one read per repository and one update, with no insert");
@@ -71,6 +90,14 @@ void succeeded(Fixture &f, const PlayerSeasonStats &expected)
     require(f.players.lastUpdate.has_value(), "Missing update payload");
     statsEqual(*f.players.lastUpdate, expected);
     statsEqual(f.players.rows.at({f.request.uid, f.request.seasonId}), expected);
+    require(f.players.lockingReads == 1 && f.history.lockingReads == 1 &&
+                f.history.inserts == 1 && f.lastState == TransactionState::Committed, "Missing transactional history");
+    const auto& history = f.history.rows.at({f.request.matchId, f.request.uid});
+    require(history.matchId == f.request.matchId && history.uid == f.request.uid &&
+                history.seasonId == f.request.seasonId && history.matchSequence == f.request.matchSequence &&
+                history.isWin == f.request.isWin && history.startTime == f.request.startTime &&
+                history.endTime == f.request.endTime && history.scoreBefore == before.at({expected.uid, expected.seasonId}).score &&
+                history.scoreAfter == expected.score, "Incomplete or incorrect history payload");
     require(f.players.rows.size() == before.size(), "Success unexpectedly created a player");
     for (const auto &[key, row] : before)
         if (key != PlayerKey{f.request.uid, f.request.seasonId})
@@ -158,12 +185,12 @@ int main()
     tests.run("season/missing", [&] {
         Fixture f;
         f.seasons.rows.clear();
-        rejected(f, SettlementStatus::SeasonNotFound, 1, 0);
+        rejected(f, SettlementStatus::SeasonNotFound, 1, 1);
     });
     tests.run("season/archived", [&] {
         Fixture f;
         f.seasons.rows[1].status = SeasonStatus::Archived;
-        rejected(f, SettlementStatus::SeasonArchived, 1, 0);
+        rejected(f, SettlementStatus::SeasonArchived, 1, 1);
     });
     for (const auto status : {SeasonStatus::Active, SeasonStatus::Settling})
     {
@@ -182,7 +209,7 @@ int main()
                 if (ok)
                     succeeded(f, {100000001, 1, 94, 5, 11, start + 10, 100});
                 else
-                    rejected(f, SettlementStatus::InvalidRequest, 1, 0);
+                    rejected(f, SettlementStatus::InvalidRequest, 1, 1);
             });
         tests.run(std::string("season/") + name + "/end-exactly-boundary", [&] {
             Fixture f;
@@ -270,12 +297,12 @@ int main()
     tests.run("exception/season-query", [&] {
         Fixture f;
         f.seasons.throwOnRead = true;
-        rejected(f, SettlementStatus::DatabaseError, 1, 0);
+        rejected(f, SettlementStatus::DatabaseError, 1, 1);
     });
     tests.run("exception/player-query", [&] {
         Fixture f;
         f.players.throwOnRead = true;
-        rejected(f, SettlementStatus::DatabaseError, 1, 1);
+        rejected(f, SettlementStatus::DatabaseError, 0, 1);
     });
     for (auto mode :
          {FakePlayerRepository::UpdateFailure::BeforeStore, FakePlayerRepository::UpdateFailure::AfterStore})
@@ -285,39 +312,105 @@ int main()
                       Fixture f;
                       const auto before = f.players.rows;
                       f.players.updateFailure = mode;
-                      responseIs(f.service.settle(f.request), f.request.matchId, f.request.uid,
+                      responseIs(f.settle(), f.request.matchId, f.request.uid,
                                  SettlementStatus::DatabaseError);
                       require(f.players.updates == 1 && f.players.inserts == 0 && f.seasons.reads == 1 &&
                                   f.players.reads == 1,
                               "Wrong exception call counts");
                       require(f.trace ==
-                                  std::vector<std::string>{"season.get", "player.get", "player.update"},
+                                  std::vector<std::string>{"tx.begin", "player.get", "history.get", "season.get",
+                                                           "player.update", "tx.rollback"},
                               "Wrong exception call order");
                       statsEqual(*f.players.lastUpdate, {100000001, 1, 94, 5, 11, 1600, 100});
-                      if (mode == FakePlayerRepository::UpdateFailure::BeforeStore)
-                          unchanged(f.players.rows, before);
-                      else
-                          statsEqual(f.row(),
-                                     {100000001, 1, 94, 5, 11, 1600, 100}); // No blanket rollback assumption.
+                      unchanged(f.players.rows, before); // Fake transaction restores its modeled stores.
+                      require(f.history.rows.empty(), "Failed update left a history row");
                   });
-    tests.run("sequence/repeated-success-is-rejected-not-replayed", [&] {
+    tests.run("idempotency/repeated-success-replays-without-write", [&] {
         Fixture f;
         succeeded(f, {100000001, 1, 94, 5, 11, 1600, 100});
         const auto after = f.players.rows;
-        responseIs(f.service.settle(f.request), 88, 100000001, SettlementStatus::UnexpectedSequence);
+        responseIs(f.settle(), 88, 100000001, SettlementStatus::Success);
         require(f.players.updates == 1 && f.players.inserts == 0 && f.players.reads == 2 &&
-                    f.seasons.reads == 2,
+                    f.seasons.reads == 1 && f.history.inserts == 1,
                 "Repeat should only read");
         unchanged(f.players.rows, after);
     });
-    tests.run("exception/after-store-retry-observes-new-sequence", [&] {
+    tests.run("exception/rolled-back-write-can-be-retried", [&] {
         Fixture f;
         f.players.updateFailure = FakePlayerRepository::UpdateFailure::AfterStore;
-        responseIs(f.service.settle(f.request), 88, 100000001, SettlementStatus::DatabaseError);
-        const auto after = f.players.rows;
-        responseIs(f.service.settle(f.request), 88, 100000001, SettlementStatus::UnexpectedSequence);
-        require(f.players.updates == 1, "Ambiguous-write retry must not be described as a successful replay");
-        unchanged(f.players.rows, after);
+        responseIs(f.settle(), 88, 100000001, SettlementStatus::DatabaseError);
+        require(f.row().totalGames == 10 && f.history.rows.empty(), "Fake rollback missing");
+        f.players.updateFailure = FakePlayerRepository::UpdateFailure::None;
+        responseIs(f.settle(), 88, 100000001, SettlementStatus::Success);
+        require(f.players.updates == 2 && f.history.inserts == 1, "Fresh retry did not settle once");
     });
+
+    for (const auto& [field, change] : std::vector<std::pair<std::string, Change>>{
+             {"season", [](auto& r) { ++r.seasonId; }}, {"sequence", [](auto& r) { ++r.matchSequence; }},
+             {"win", [](auto& r) { r.isWin = !r.isWin; }}, {"start", [](auto& r) { ++r.startTime; }},
+             {"end", [](auto& r) { ++r.endTime; }}})
+        tests.run("idempotency/conflict/" + field, [&] {
+            Fixture f;
+            responseIs(f.settle(), 88, 100000001, SettlementStatus::Success);
+            const auto before = f.players.rows;
+            const auto original = f.history.rows.at({88, 100000001});
+            change(f.request);
+            responseIs(f.settle(), 88, 100000001, SettlementStatus::RequestConflict);
+            unchanged(f.players.rows, before);
+            require(f.players.updates == 1 && f.history.inserts == 1 && f.seasons.reads == 1,
+                    "Conflict performed new business validation/writes");
+            require(f.history.rows.at({88, 100000001}).endTime == original.endTime, "Conflict overwrote history");
+        });
+    tests.run("idempotency/replay-precedes-archive-and-sequence-validation", [&] {
+        Fixture f;
+        responseIs(f.settle(), 88, 100000001, SettlementStatus::Success);
+        f.seasons.rows[1].status = SeasonStatus::Archived;
+        f.seasons.throwOnRead = true;
+        f.row().score = 200;
+        f.row().totalGames = 99;
+        responseIs(f.settle(), 88, 100000001, SettlementStatus::Success);
+        require(f.row().score == 200 && f.row().totalGames == 99 && f.players.updates == 1, "Replay changed latest state");
+    });
+    for (const auto state : {TransactionState::Active, TransactionState::Committed, TransactionState::RolledBack,
+                             TransactionState::CommitUnknown, TransactionState::Failed})
+        tests.run("transaction/reject-non-idle/" + std::to_string(static_cast<int>(state)), [&] {
+            Fixture f;
+            FakeSettlementTransaction tx(f.trace, f.players, f.history);
+            tx.current = state;
+            responseIs(f.service.settle(f.request, tx), 88, 100000001, SettlementStatus::DatabaseError);
+            require(tx.state() == state && f.trace.empty(), "Reused transaction was touched or treated as Success");
+        });
+    tests.run("exception/history-query", [&] {
+        Fixture f;
+        f.history.throwOnRead = true;
+        rejected(f, SettlementStatus::DatabaseError, 0, 1);
+    });
+    tests.run("exception/history-insert-rolls-back-player", [&] {
+        Fixture f;
+        const auto before = f.players.rows;
+        f.history.throwOnInsert = true;
+        responseIs(f.settle(), 88, 100000001, SettlementStatus::DatabaseError);
+        unchanged(f.players.rows, before);
+        require(f.history.rows.empty() && f.lastState == TransactionState::RolledBack, "Partial fake commit");
+    });
+    tests.run("transaction/begin-failure", [&] {
+        Fixture f;
+        FakeSettlementTransaction tx(f.trace, f.players, f.history);
+        tx.failBegin = true;
+        responseIs(f.service.settle(f.request, tx), 88, 100000001, SettlementStatus::DatabaseError);
+        require(f.players.reads == 0 && f.history.reads == 0, "Queried after begin failed");
+    });
+    for (const bool unknown : {false, true})
+        tests.run(unknown ? "transaction/unknown-commit-not-success" : "transaction/confirmed-commit-restore-error-success", [&] {
+            Fixture f;
+            f.commitFailure = unknown ? FakeSettlementTransaction::CommitFailure::UnknownAfterWrite
+                                      : FakeSettlementTransaction::CommitFailure::RestoreAfterCommit;
+            responseIs(f.settle(), 88, 100000001, unknown ? SettlementStatus::DatabaseError : SettlementStatus::Success);
+            require(f.lastState == (unknown ? TransactionState::CommitUnknown : TransactionState::Committed), "Outcome lost");
+            require(f.history.rows.size() == 1 && f.row().score == 94, "Modeled committed records lost");
+            f.commitFailure = FakeSettlementTransaction::CommitFailure::None;
+            responseIs(f.settle(), 88, 100000001, SettlementStatus::Success);
+            require(f.players.updates == 1 && f.history.inserts == 1, "Retry duplicated modeled commit");
+        });
     return tests.finish();
 }
