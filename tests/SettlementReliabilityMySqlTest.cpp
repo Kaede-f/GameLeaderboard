@@ -417,6 +417,10 @@ void serviceCases(Tests& tests, const Config& config, const std::string& schema,
         std::cout << "CROSS_SEASON_EVIDENCE codes=" << x.sqlCode << ',' << y.sqlCode
                   << " statuses=" << static_cast<int>(x.response.status) << ',' << static_cast<int>(y.response.status) << '\n';
         const bool aWon = x.response.status == SettlementStatus::Success;
+        require((aWon ? y.sqlCode : x.sqlCode) == 1062 &&
+                    (aWon ? y.sqlState : x.sqlState) == "23000" &&
+                    (aWon ? x.sqlCode : y.sqlCode) == 0,
+                "Cross-season conflict must capture one actual duplicate-key error 1062/23000");
         require((aWon ? y.response.status : x.response.status) == SettlementStatus::RequestConflict &&
                     (aWon ? x.response.status : y.response.status) == SettlementStatus::Success,
                 "Same primary key must produce one Success and one RequestConflict across season locks");
