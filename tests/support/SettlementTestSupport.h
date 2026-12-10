@@ -36,6 +36,8 @@ inline const char *statusName(SettlementStatus status)
         return "UnexpectedSequence";
     case SettlementStatus::DatabaseError:
         return "DatabaseError";
+    case SettlementStatus::RequestConflict:
+        return "RequestConflict";
     }
     return "Unknown";
 }

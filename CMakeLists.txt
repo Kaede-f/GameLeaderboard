@@ -122,6 +122,7 @@ set_tests_properties(MySqlSeasonRepositoryIntegrationTest PROPERTIES
 add_executable(SettlementServiceTest
     tests/SettlementServiceTest.cpp
     src/service/SettlementService.cpp
+    src/repository/TransactionGuard.cpp
     src/service/RankCalculator.cpp)
 target_include_directories(SettlementServiceTest PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 add_test(NAME SettlementServiceTest COMMAND SettlementServiceTest)
@@ -133,6 +134,9 @@ add_executable(SettlementServiceMySqlIntegrationTest
     src/service/RankCalculator.cpp
     src/repository/MySqlConnection.cpp
     src/repository/MySqlPlayerRepository.cpp
+    src/repository/MySqlMatchSettlementRepository.cpp
+    src/repository/MySqlTransaction.cpp
+    src/repository/TransactionGuard.cpp
     src/repository/MySqlSeasonRepository.cpp)
 target_include_directories(SettlementServiceMySqlIntegrationTest PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_compile_definitions(SettlementServiceMySqlIntegrationTest PRIVATE GL_SQL_DIRECTORY="${CMAKE_CURRENT_SOURCE_DIR}/sql")
