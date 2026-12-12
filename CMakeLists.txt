@@ -164,7 +164,8 @@ add_executable(SettlementServiceTest
     tests/SettlementServiceTest.cpp
     src/service/SettlementService.cpp
     src/repository/TransactionGuard.cpp
-    src/service/RankCalculator.cpp)
+    src/service/RankCalculator.cpp
+    src/service/RankingEncoder.cpp)
 target_include_directories(SettlementServiceTest PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 add_test(NAME SettlementServiceTest COMMAND SettlementServiceTest)
 set_tests_properties(SettlementServiceTest PROPERTIES LABELS "unit;no_database;settlement" TIMEOUT 20)
@@ -173,8 +174,10 @@ add_executable(SettlementServiceMySqlIntegrationTest
     tests/SettlementServiceMySqlIntegrationTest.cpp
     src/service/SettlementService.cpp
     src/service/RankCalculator.cpp
+    src/service/RankingEncoder.cpp
     src/repository/MySqlConnection.cpp
     src/repository/MySqlPlayerRepository.cpp
+    src/repository/MySqlOutboxRepository.cpp
     src/repository/MySqlMatchSettlementRepository.cpp
     src/repository/MySqlTransaction.cpp
     src/repository/TransactionGuard.cpp
@@ -264,10 +267,12 @@ add_executable(SettlementReliabilityMySqlTest
     tests/SettlementReliabilityMySqlTest.cpp
     src/service/SettlementService.cpp
     src/service/RankCalculator.cpp
+    src/service/RankingEncoder.cpp
     src/repository/MySqlConnection.cpp
     src/repository/MySqlTransaction.cpp
     src/repository/TransactionGuard.cpp
     src/repository/MySqlPlayerRepository.cpp
+    src/repository/MySqlOutboxRepository.cpp
     src/repository/MySqlSeasonRepository.cpp
     src/repository/MySqlMatchSettlementRepository.cpp)
 target_include_directories(SettlementReliabilityMySqlTest PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")

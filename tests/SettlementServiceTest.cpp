@@ -1,8 +1,10 @@
 #include "service/SettlementService.h"
 #include "support/FakeSettlementRepositories.h"
 #include "support/SettlementTestSupport.h"
+#include "service/RankingEncoder.h"
 
 #include <algorithm>
+#include <chrono>
 #include <functional>
 #include <limits>
 #include <tuple>
@@ -17,12 +19,13 @@ struct Fixture
     FakePlayerRepository players{trace};
     FakeSeasonRepository seasons{trace};
     FakeMatchSettlementRepository history{trace};
-    SettlementService service{players, seasons, history};
+    FakeOutboxRepository outbox{trace};
+    SettlementService service{players, seasons, history, outbox};
     FakeSettlementTransaction::CommitFailure commitFailure = FakeSettlementTransaction::CommitFailure::None;
     TransactionState lastState = TransactionState::Idle;
     SettlementResponse settle()
     {
-        FakeSettlementTransaction transaction(trace, players, history);
+        FakeSettlementTransaction transaction(trace, players, history, outbox);
         transaction.failure = commitFailure;
         auto result = service.settle(request, transaction);
         if (transaction.state() != TransactionState::Idle)
@@ -57,6 +60,7 @@ void rejected(Fixture &f, SettlementStatus expected, int seasonReads, int player
     require(f.seasons.reads == seasonReads && f.players.reads == playerReads,
             "Wrong query count/early return");
     require(f.players.updates == 0 && f.players.inserts == 0, "Rejected request performed a player write");
+    require(f.outbox.inserts == 0 && f.outbox.rows.empty(), "Rejected request inserted an outbox event");
     std::vector<std::string> expectedTrace;
     if (playerReads)
     {
@@ -78,9 +82,11 @@ void rejected(Fixture &f, SettlementStatus expected, int seasonReads, int player
 void succeeded(Fixture &f, const PlayerSeasonStats &expected)
 {
     const auto before = f.players.rows;
+    const auto beforeSeconds = std::chrono::duration_cast<std::chrono::seconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
     responseIs(f.settle(), f.request.matchId, f.request.uid, SettlementStatus::Success);
     require(f.trace == std::vector<std::string>{"tx.begin", "player.get", "history.get", "season.get",
-                                               "player.update", "history.insert", "tx.commit"},
+                                               "player.update", "history.insert", "outbox.insert", "tx.commit"},
             "Wrong successful call order");
     require(f.seasons.reads == 1 && f.players.reads == 1 && f.players.updates == 1 && f.players.inserts == 0,
             "Expected exactly one read per repository and one update, with no insert");
@@ -99,6 +105,18 @@ void succeeded(Fixture &f, const PlayerSeasonStats &expected)
                 history.endTime == f.request.endTime && history.scoreBefore == before.at({expected.uid, expected.seasonId}).score &&
                 history.scoreAfter == expected.score, "Incomplete or incorrect history payload");
     require(f.players.rows.size() == before.size(), "Success unexpectedly created a player");
+    require(f.outbox.inserts == 1 && f.outbox.rows.size() == 1, "Expected exactly one new event");
+    const auto& event = f.outbox.rows.front();
+    const auto encoded = decodeRankingScore(event.encodedScore);
+    const auto afterSeconds = std::chrono::duration_cast<std::chrono::seconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+    require(event.seasonId == expected.seasonId && event.uid == expected.uid &&
+            event.matchSequence == expected.totalGames && encoded.score == expected.score &&
+            encoded.winRateCode == (1000LL * expected.wins + expected.totalGames / 2) / expected.totalGames &&
+            encoded.elapsedSeconds == *expected.scoreReachedAt - f.seasons.rows.at(expected.seasonId).startTime &&
+            event.id == 0 && event.status == OutboxStatus::Pending && event.retryCount == 0 && !event.completedAt &&
+            event.createdAt >= beforeSeconds && event.createdAt <= afterSeconds &&
+            event.nextRetryAt == event.createdAt, "Outbox full state or Unix-second metadata mismatch");
     for (const auto &[key, row] : before)
         if (key != PlayerKey{f.request.uid, f.request.seasonId})
             statsEqual(f.players.rows.at(key), row);
@@ -331,7 +349,8 @@ int main()
         const auto after = f.players.rows;
         responseIs(f.settle(), 88, 100000001, SettlementStatus::Success);
         require(f.players.updates == 1 && f.players.inserts == 0 && f.players.reads == 2 &&
-                    f.seasons.reads == 1 && f.history.inserts == 1,
+                    f.seasons.reads == 1 && f.history.inserts == 1 &&
+                    f.outbox.inserts == 1 && f.outbox.rows.size() == 1,
                 "Repeat should only read");
         unchanged(f.players.rows, after);
     });
@@ -359,6 +378,7 @@ int main()
             unchanged(f.players.rows, before);
             require(f.players.updates == 1 && f.history.inserts == 1 && f.seasons.reads == 1,
                     "Conflict performed new business validation/writes");
+            require(f.outbox.inserts == 1 && f.outbox.rows.size() == 1, "Conflict generated another event");
             require(f.history.rows.at({88, 100000001}).endTime == original.endTime, "Conflict overwrote history");
         });
     tests.run("idempotency/replay-precedes-archive-and-sequence-validation", [&] {
@@ -375,7 +395,7 @@ int main()
                              TransactionState::CommitUnknown, TransactionState::Failed})
         tests.run("transaction/reject-non-idle/" + std::to_string(static_cast<int>(state)), [&] {
             Fixture f;
-            FakeSettlementTransaction tx(f.trace, f.players, f.history);
+            FakeSettlementTransaction tx(f.trace, f.players, f.history, f.outbox);
             tx.current = state;
             responseIs(f.service.settle(f.request, tx), 88, 100000001, SettlementStatus::DatabaseError);
             require(tx.state() == state && f.trace.empty(), "Reused transaction was touched or treated as Success");
@@ -395,7 +415,7 @@ int main()
     });
     tests.run("transaction/begin-failure", [&] {
         Fixture f;
-        FakeSettlementTransaction tx(f.trace, f.players, f.history);
+        FakeSettlementTransaction tx(f.trace, f.players, f.history, f.outbox);
         tx.failBegin = true;
         responseIs(f.service.settle(f.request, tx), 88, 100000001, SettlementStatus::DatabaseError);
         require(f.players.reads == 0 && f.history.reads == 0, "Queried after begin failed");
@@ -408,9 +428,64 @@ int main()
             responseIs(f.settle(), 88, 100000001, unknown ? SettlementStatus::DatabaseError : SettlementStatus::Success);
             require(f.lastState == (unknown ? TransactionState::CommitUnknown : TransactionState::Committed), "Outcome lost");
             require(f.history.rows.size() == 1 && f.row().score == 94, "Modeled committed records lost");
+            require(f.outbox.rows.size() == 1, "Modeled committed event lost");
             f.commitFailure = FakeSettlementTransaction::CommitFailure::None;
             responseIs(f.settle(), 88, 100000001, SettlementStatus::Success);
             require(f.players.updates == 1 && f.history.inserts == 1, "Retry duplicated modeled commit");
+            require(f.outbox.inserts == 1 && f.outbox.rows.size() == 1, "Lost-response retry duplicated event");
         });
+    for (bool afterInsert : {false, true})
+        tests.run(afterInsert ? "outbox/failure-after-store-rolls-back-all" : "outbox/insert-failure-rolls-back-all", [&] {
+            Fixture f;
+            const auto before = f.players.rows;
+            f.outbox.throwOnInsert = !afterInsert;
+            f.outbox.throwAfterInsert = afterInsert;
+            responseIs(f.settle(), 88, 100000001, SettlementStatus::DatabaseError);
+            unchanged(f.players.rows, before);
+            require(f.history.rows.empty() && f.outbox.rows.empty() && f.outbox.inserts == 1 &&
+                    f.lastState == TransactionState::RolledBack, "Three-store rollback missing");
+        });
+    tests.run("outbox/pre-commit-failure-rolls-back-all", [&] {
+        Fixture f;
+        const auto before = f.players.rows;
+        f.commitFailure = FakeSettlementTransaction::CommitFailure::BeforeCommit;
+        responseIs(f.settle(), 88, 100000001, SettlementStatus::DatabaseError);
+        unchanged(f.players.rows, before);
+        require(f.history.rows.empty() && f.outbox.rows.empty() && f.outbox.inserts == 1 &&
+                f.lastState == TransactionState::RolledBack, "Failed commit left event/history/player write");
+    });
+    for (const auto elapsed : {std::int64_t{-1}, std::int64_t{0}, std::int64_t{31536000},
+                               std::int64_t{31536001}, (std::numeric_limits<std::int64_t>::max)() - 1000})
+        tests.run("outbox/elapsed-boundary/" + std::to_string(elapsed), [&] {
+            Fixture f;
+            if (elapsed <= 0)
+            {
+                f.row().score = 0;
+                f.request.isWin = false;
+                f.row().scoreReachedAt = 1000 + elapsed;
+            }
+            else f.request.endTime = 1000 + elapsed;
+            if (elapsed >= 0 && elapsed <= 31536000)
+            {
+                const auto reached = elapsed == 0 ? 1000 : f.request.endTime;
+                succeeded(f, {100000001, 1, elapsed == 0 ? 0 : 94, elapsed == 0 ? 4 : 5, 11, reached, 100});
+            }
+            else
+            {
+                const auto before = f.players.rows;
+                responseIs(f.settle(), 88, 100000001, SettlementStatus::DatabaseError);
+                unchanged(f.players.rows, before);
+                require(f.history.rows.empty() && f.outbox.rows.empty() && f.outbox.inserts == 0 &&
+                        f.lastState == TransactionState::RolledBack, "Unencodable time left partial data");
+            }
+        });
+    tests.run("outbox/encoder-invalid-result-rejected-before-insert", [&] {
+        Fixture f;
+        f.row().wins = -2; // Malformed fake read: impossible under the real table CHECK.
+        const auto before = f.players.rows;
+        responseIs(f.settle(), 88, 100000001, SettlementStatus::DatabaseError);
+        unchanged(f.players.rows, before);
+        require(f.outbox.inserts == 0 && f.history.rows.empty(), "Encoder sentinel was persisted");
+    });
     return tests.finish();
 }

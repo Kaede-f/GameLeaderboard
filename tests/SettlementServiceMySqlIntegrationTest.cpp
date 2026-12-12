@@ -2,6 +2,8 @@
 #include "repository/MySqlSeasonRepository.h"
 #include "repository/MySqlMatchSettlementRepository.h"
 #include "repository/MySqlTransaction.h"
+#include "repository/MySqlOutboxRepository.h"
+#include "service/RankingEncoder.h"
 #include "service/SettlementService.h"
 #include "support/SettlementTestSupport.h"
 
@@ -101,7 +103,8 @@ std::string snapshot(sql::Connection &db)
     std::string all;
     for (const auto *query : {"SELECT * FROM seasons ORDER BY season_id",
                               "SELECT * FROM player_season_stats ORDER BY uid,season_id",
-                              "SELECT * FROM match_settlements ORDER BY match_id,uid"})
+                              "SELECT * FROM match_settlements ORDER BY match_id,uid",
+                              "SELECT * FROM leaderboard_outbox ORDER BY id"})
     {
         std::unique_ptr<sql::Statement> stmt(db.createStatement());
         std::unique_ptr<sql::ResultSet> rows(stmt->executeQuery(query));
@@ -188,24 +191,53 @@ private:
     MySqlConnection& db_;
 };
 
-class ClosingHistoryRepository final : public IMatchSettlementRepository
+class ClosingOutboxRepository final : public IOutboxRepository
 {
 public:
-    ClosingHistoryRepository(MySqlMatchSettlementRepository& inner, MySqlConnection& db) : inner_(inner), db_(db) {}
-    std::optional<MatchSettlement> getSettlement(std::int64_t id, int uid) override { return inner_.getSettlement(id, uid); }
-    std::optional<MatchSettlement> getSettlementForUpdate(std::int64_t id, int uid) override
+    ClosingOutboxRepository(MySqlOutboxRepository& inner, MySqlConnection& db) : inner_(inner), db_(db) {}
+    void insertEvent(const OutboxEvent& row) override
     {
-        return inner_.getSettlementForUpdate(id, uid);
+        inner_.insertEvent(row);
+        db_.getConnection().close(); // All THREE writes happened, before COMMIT; not ACK loss.
     }
-    void insertSettlement(const MatchSettlement& row) override
-    {
-        inner_.insertSettlement(row);
-        db_.getConnection().close(); // Before COMMIT, not a real lost acknowledgment.
-    }
+    std::vector<OutboxEvent> getPendingEvents(std::int64_t now, int limit) override
+    { return inner_.getPendingEvents(now, limit); }
+    bool markCompleted(std::int64_t id, std::int64_t time) override { return inner_.markCompleted(id, time); }
+    bool scheduleRetry(std::int64_t id, std::int64_t time) override { return inner_.scheduleRetry(id, time); }
 private:
-    MySqlMatchSettlementRepository& inner_;
+    MySqlOutboxRepository& inner_;
     MySqlConnection& db_;
 };
+
+std::int64_t nowSeconds()
+{
+    return std::chrono::duration_cast<std::chrono::seconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+}
+
+void outboxEqual(sql::Connection& db, const SettlementRequest& request, const PlayerSeasonStats& player,
+                 std::int64_t before, std::int64_t after)
+{
+    std::unique_ptr<sql::PreparedStatement> stmt(db.prepareStatement(
+        "SELECT * FROM leaderboard_outbox WHERE uid=? AND season_id=? AND match_sequence=?"));
+    stmt->setInt(1, request.uid);
+    stmt->setInt(2, request.seasonId);
+    stmt->setInt(3, request.matchSequence);
+    std::unique_ptr<sql::ResultSet> rows(stmt->executeQuery());
+    require(rows->next(), "Missing committed Outbox event");
+    const auto decoded = decodeRankingScore(rows->getInt64("encoded_score"));
+    const auto seasonStart = std::stoll(scalar(db, "SELECT start_time FROM seasons WHERE season_id=" +
+        std::to_string(request.seasonId)));
+    require(rows->getInt64("id") > 0 && rows->getInt("uid") == player.uid &&
+        rows->getInt("season_id") == player.seasonId && rows->getInt("match_sequence") == player.totalGames &&
+        decoded.score == player.score &&
+        decoded.winRateCode == (1000LL * player.wins + player.totalGames / 2) / player.totalGames &&
+        decoded.elapsedSeconds == *player.scoreReachedAt - seasonStart && rows->getInt("status") == 0 &&
+        rows->getInt("retry_count") == 0 && rows->isNull("completed_at") &&
+        rows->getInt64("created_at") >= before && rows->getInt64("created_at") <= after &&
+        rows->getInt64("next_retry_at") == rows->getInt64("created_at"), "Outbox state/seconds metadata mismatch");
+    require(!rows->next(), "More than one event for a settlement version");
+}
 
 void historyEqual(const std::optional<MatchSettlement>& actual, const MatchSettlement& expected)
 {
@@ -222,7 +254,8 @@ void runCases(Tests &tests, const Config &config, const std::string &schema, sql
     MySqlPlayerRepository players(db);
     MySqlSeasonRepository seasons(db);
     MySqlMatchSettlementRepository history(db);
-    SettlementService service(players, seasons, history);
+    MySqlOutboxRepository outbox(db);
+    SettlementService service(players, seasons, history, outbox);
     const auto settle = [&](const SettlementRequest& req) {
         MySqlTransaction transaction(db); // Fresh per call, same connection as all repositories.
         return service.settle(req, transaction);
@@ -234,7 +267,12 @@ void runCases(Tests &tests, const Config &config, const std::string &schema, sql
             const auto others = otherPlayers(admin, req.uid, req.seasonId);
             const auto before = players.getPlayerStats(req.uid, req.seasonId);
             require(before.has_value(), "Fixture player missing");
+            const auto beforeSeconds = nowSeconds();
+            const auto eventCount = std::stoll(scalar(admin, "SELECT COUNT(*) FROM leaderboard_outbox"));
             responseIs(settle(req), req.matchId, req.uid, SettlementStatus::Success);
+            outboxEqual(admin, req, row, beforeSeconds, nowSeconds());
+            require(std::stoll(scalar(admin, "SELECT COUNT(*) FROM leaderboard_outbox")) == eventCount + 1,
+                    "New settlement must add exactly one event");
             readEqual(players, row);
             const MatchSettlement recorded{req.matchId, req.uid, req.seasonId, req.matchSequence, req.isWin,
                                             req.startTime, req.endTime, before->score, row.score};
@@ -314,8 +352,9 @@ void runCases(Tests &tests, const Config &config, const std::string &schema, sql
         MySqlPlayerRepository p(closed);
         MySqlSeasonRepository s(closed);
         MySqlMatchSettlementRepository h(closed);
+        MySqlOutboxRepository o(closed);
         ClosingSeasonRepository failedSeason(s, closed);
-        SettlementService failed(p, failedSeason, h);
+        SettlementService failed(p, failedSeason, h, o);
         MySqlTransaction tx(closed);
         responseIs(failed.settle(errorRequest, tx), errorRequest.matchId, errorPlayer,
                    SettlementStatus::DatabaseError);
@@ -327,8 +366,9 @@ void runCases(Tests &tests, const Config &config, const std::string &schema, sql
         MySqlPlayerRepository p(closed);
         MySqlSeasonRepository s(closed);
         MySqlMatchSettlementRepository h(closed);
+        MySqlOutboxRepository o(closed);
         FaultingPlayerRepository failedPlayer(p, closed, FaultingPlayerRepository::Mode::CloseBeforeRead);
-        SettlementService failed(failedPlayer, s, h);
+        SettlementService failed(failedPlayer, s, h, o);
         MySqlTransaction tx(closed);
         responseIs(failed.settle(errorRequest, tx), errorRequest.matchId, errorPlayer,
                    SettlementStatus::DatabaseError);
@@ -340,8 +380,9 @@ void runCases(Tests &tests, const Config &config, const std::string &schema, sql
         MySqlPlayerRepository inner(connection);
         MySqlSeasonRepository s(connection);
         MySqlMatchSettlementRepository h(connection);
+        MySqlOutboxRepository o(connection);
         FaultingPlayerRepository fault(inner, connection, FaultingPlayerRepository::Mode::CloseBeforeWrite);
-        SettlementService failed(fault, s, h);
+        SettlementService failed(fault, s, h, o);
         MySqlTransaction tx(connection);
         responseIs(failed.settle(errorRequest, tx), errorRequest.matchId, errorPlayer,
                    SettlementStatus::DatabaseError);
@@ -349,7 +390,7 @@ void runCases(Tests &tests, const Config &config, const std::string &schema, sql
         require(snapshot(admin) == before, "Controlled failure before preparing UPDATE changed data");
     });
     FaultingPlayerRepository afterWrite(players, db, FaultingPlayerRepository::Mode::ThrowAfterWrite);
-    SettlementService failedWrite(afterWrite, seasons, history);
+    SettlementService failedWrite(afterWrite, seasons, history, outbox);
     tests.run("mysql/exception-after-transactional-update-rolls-back", [&] {
         const auto before = snapshot(admin);
         MySqlTransaction tx(db);
@@ -358,6 +399,22 @@ void runCases(Tests &tests, const Config &config, const std::string &schema, sql
         readEqual(players, expected.at({errorPlayer, 1}));
         require(afterWrite.updates == 1 && tx.state() == TransactionState::RolledBack, "Missing transaction rollback");
         require(snapshot(admin) == before, "Failed transactional update polluted data");
+    });
+    tests.run("mysql/outbox-unique-failure-rolls-back-player-and-history", [&] {
+        OutboxEvent collision;
+        collision.seasonId = 1;
+        collision.uid = errorPlayer;
+        collision.encodedScore = encodeRankingScore(50, 0, 0);
+        collision.matchSequence = 1;
+        collision.createdAt = collision.nextRetryAt = nowSeconds();
+        outbox.insertEvent(collision); // Deliberate fixture conflict in the fresh test schema only.
+        const auto before = snapshot(admin);
+        MySqlTransaction tx(db);
+        responseIs(service.settle(errorRequest, tx), errorRequest.matchId, errorPlayer, SettlementStatus::DatabaseError);
+        require(tx.state() == TransactionState::RolledBack && snapshot(admin) == before,
+                "Failed Outbox insert left player/history/new event changes");
+        execute(admin, "DELETE FROM leaderboard_outbox WHERE uid=" + std::to_string(errorPlayer) +
+            " AND season_id=1 AND match_sequence=1"); // Remove only the synthetic conflict fixture.
     });
     success("mysql/fresh-retry-after-rollback", errorRequest,
             {errorPlayer, 1, 51, 1, 1, errorRequest.endTime, 51});
@@ -387,7 +444,8 @@ void runCases(Tests &tests, const Config &config, const std::string &schema, sql
         MySqlPlayerRepository p(connection);
         MySqlSeasonRepository s(connection);
         MySqlMatchSettlementRepository h(connection);
-        SettlementService operation(p, s, h);
+        MySqlOutboxRepository o(connection);
+        SettlementService operation(p, s, h, o);
         MySqlTransaction tx(connection);
         execute(connection.getConnection(), "SET SESSION completion_type=2");
         responseIs(operation.settle(restoredRequest, tx), restoredRequest.matchId, errorPlayer, SettlementStatus::Success);
@@ -397,6 +455,7 @@ void runCases(Tests &tests, const Config &config, const std::string &schema, sql
         const MatchSettlement row{9201, errorPlayer, 1, 2, true, restoredRequest.startTime, restoredRequest.endTime, 51, 52};
         historyEqual(history.getSettlement(9201, errorPlayer), row);
         histories[{9201, errorPlayer}] = row;
+        outboxEqual(admin, restoredRequest, expected.at({errorPlayer, 1}), 1, nowSeconds());
     });
     tests.run("mysql/commit-exception-unknown-is-database-error", [&] {
         const auto before = snapshot(admin);
@@ -404,19 +463,46 @@ void runCases(Tests &tests, const Config &config, const std::string &schema, sql
         MySqlPlayerRepository p(connection);
         MySqlSeasonRepository s(connection);
         MySqlMatchSettlementRepository h(connection);
-        ClosingHistoryRepository closeAfterInsert(h, connection);
-        SettlementService operation(p, s, closeAfterInsert);
+        MySqlOutboxRepository o(connection);
+        ClosingOutboxRepository closeAfterInsert(o, connection);
+        SettlementService operation(p, s, h, closeAfterInsert);
         MySqlTransaction tx(connection);
         const auto q = request(errorPlayer, 1, 3, true, 9301, s1Start + 700);
         responseIs(operation.settle(q, tx), q.matchId, q.uid, SettlementStatus::DatabaseError);
         require(tx.state() == TransactionState::CommitUnknown && !connection.isUsable(), "Unknown commit claimed success/reuse");
         require(snapshot(admin) == before, "Controlled pre-commit close persisted partial data");
     });
+    tests.run("mysql/committed-response-discarded-retry-no-extra-event", [&] {
+        const auto q = request(errorPlayer, 1, 3, true, 9400, s1Start + 800);
+        const auto beforeSeconds = nowSeconds();
+        (void)settle(q); // Application loses/discards the response, not a real network fault.
+        const PlayerSeasonStats row{errorPlayer, 1, 53, 3, 3, q.endTime, 53};
+        readEqual(players, row);
+        const MatchSettlement recorded{q.matchId, q.uid, 1, 3, true, q.startTime, q.endTime, 52, 53};
+        historyEqual(history.getSettlement(q.matchId, q.uid), recorded);
+        outboxEqual(admin, q, row, beforeSeconds, nowSeconds());
+        expected[{errorPlayer, 1}] = row;
+        histories[{q.matchId, q.uid}] = recorded;
+        const auto committed = snapshot(admin);
+        responseIs(settle(q), q.matchId, q.uid, SettlementStatus::Success);
+        require(snapshot(admin) == committed, "Response-loss retry generated another write/event");
+    });
+    auto atLimit = request(errorPlayer, 1, 4, true, 9401, s1Start + 31536000);
+    atLimit.startTime = s1Start + 10;
+    success("mysql/outbox-elapsed-365-day-inclusive", atLimit,
+            {errorPlayer, 1, 54, 4, 4, atLimit.endTime, 54});
+    auto overLimit = atLimit;
+    overLimit.matchId = 9402;
+    overLimit.matchSequence = 5;
+    ++overLimit.endTime;
+    reject("mysql/outbox-elapsed-over-365-days-rolls-back", overLimit, SettlementStatus::DatabaseError);
     tests.run("mysql/all-success-histories-match-and-persist", [&] {
         MySqlConnection reconnected(config.host, config.user, config.password, schema);
         MySqlMatchSettlementRepository reader(reconnected);
         require(scalar(admin, "SELECT COUNT(*) FROM match_settlements") == std::to_string(histories.size()),
                 "Unexpected history row count");
+        require(scalar(admin, "SELECT COUNT(*) FROM leaderboard_outbox") == std::to_string(histories.size()),
+                "Expected one durable event per newly committed history");
         for (const auto& [key, row] : histories) historyEqual(reader.getSettlement(key.first, key.second), row);
     });
 }
@@ -490,7 +576,9 @@ int main()
         tests.run("mysql/canonical-constraints-retained", [&] {
             require(scalar(*admin,
                            "SELECT COUNT(*) FROM information_schema.table_constraints WHERE "
-                           "constraint_schema=DATABASE() AND constraint_type='CHECK' AND enforced='YES'") ==
+                           "constraint_schema=DATABASE() AND table_name IN "
+                           "('seasons','player_season_stats','match_settlements') "
+                           "AND constraint_type='CHECK' AND enforced='YES'") ==
                         "16",
                     "Canonical constraints changed");
         });

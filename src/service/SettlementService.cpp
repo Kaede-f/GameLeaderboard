@@ -3,9 +3,13 @@
 #include <exception>
 #include <cstdio>
 #include <typeinfo>
+#include <chrono>
+#include <stdexcept>
 
 #include "SettlementService.h"
 #include "RankCalculator.h"
+#include "RankingEncoder.h"
+#include "model/OutboxEvent.h"
 #include "repository/TransactionGuard.h"
 
 namespace
@@ -20,8 +24,12 @@ bool matchesRequest(const MatchSettlement& row, const SettlementRequest& request
 SettlementService::SettlementService(
     IPlayerRepository& repository,
     ISeasonRepository& seasonRepository,
-    IMatchSettlementRepository& matchSettlementRepository)
-    : repository_(repository), seasonRepository_(seasonRepository), matchSettlementRepository_(matchSettlementRepository) {}
+    IMatchSettlementRepository& matchSettlementRepository,
+    IOutboxRepository& outboxRepository)
+    : repository_(repository),
+    seasonRepository_(seasonRepository),
+    matchSettlementRepository_(matchSettlementRepository),
+    outboxRepository_(outboxRepository) {}
 
 SettlementResponse SettlementService::settle(const SettlementRequest& request, ITransaction& transaction)
 {
@@ -169,6 +177,50 @@ SettlementResponse SettlementService::settle(const SettlementRequest& request, I
         insertingHistory = true;
         matchSettlementRepository_.insertSettlement(matchSettlement);
         insertingHistory = false;
+
+        // 构造并插入 OutboxEvent
+        phase = "outbox-insert";
+
+        OutboxEvent event{};
+
+        event.seasonId = request.seasonId;
+        event.uid = request.uid;
+
+        int winRateCode = calculateWinRate(
+            playerSeasonStats.wins,
+            playerSeasonStats.totalGames
+        );
+
+        std::int64_t elapsedSeconds =
+            playerSeasonStats.scoreReachedAt.value()
+            - seasonStat.startTime;
+
+        if (elapsedSeconds < 0 || elapsedSeconds > 31536000)
+        {
+            throw std::runtime_error("Invalid ranking elapsed time");
+        }
+
+        event.encodedScore = encodeRankingScore(
+            playerSeasonStats.score,
+            winRateCode,
+            static_cast<int>(elapsedSeconds)
+        );
+
+        if (event.encodedScore < 0)
+            throw std::runtime_error("Invalid ranking encoding");
+
+        event.matchSequence = request.matchSequence;
+
+        auto now = std::chrono::system_clock::now();
+
+        event.createdAt =
+            std::chrono::duration_cast<std::chrono::seconds>(
+                now.time_since_epoch()
+            ).count();
+
+        event.nextRetryAt = event.createdAt;
+
+        outboxRepository_.insertEvent(event);
 
         // 10. 提交事务
         phase = "commit";

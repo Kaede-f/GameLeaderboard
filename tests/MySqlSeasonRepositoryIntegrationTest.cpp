@@ -19,7 +19,7 @@ static_assert(static_cast<int>(SeasonStatus::Settling) == 1);
 static_assert(static_cast<int>(SeasonStatus::Archived) == 2);
 static_assert(!std::is_convertible_v<int, SeasonStatus>);
 static_assert(std::is_constructible_v<SettlementService, IPlayerRepository &, ISeasonRepository &,
-                                      IMatchSettlementRepository &>);
+                                      IMatchSettlementRepository &, IOutboxRepository &>);
 
 namespace
 {

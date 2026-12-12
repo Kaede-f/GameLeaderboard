@@ -3,6 +3,8 @@
 #include "repository/MySqlTransaction.h"
 #include "repository/TransactionGuard.h"
 #include "repository/MySqlSeasonRepository.h"
+#include "repository/MySqlOutboxRepository.h"
+#include "service/RankingEncoder.h"
 #include "service/SettlementService.h"
 #include "support/SettlementTestSupport.h"
 #include <condition_variable>
@@ -252,11 +254,12 @@ Outcome runRequest(const Config& config, const std::string& schema, SettlementRe
         MySqlPlayerRepository players(db);
         MySqlSeasonRepository seasons(db);
         MySqlMatchSettlementRepository history(db);
+        MySqlOutboxRepository outbox(db);
         Outcome outcome;
         ObservedHistory observed(history, db, outcome, missingGate, rejectInsert);
         MySqlTransaction transaction(db);
         DefaultIsolationControl control(transaction);
-        SettlementService service(players, seasons, observed);
+        SettlementService service(players, seasons, observed, outbox);
         if (startGate) startGate->arrive();
         outcome.response = service.settle(request, forceDefault ? static_cast<ITransaction&>(control) : transaction);
         outcome.state = transaction.state();
@@ -290,6 +293,18 @@ void persisted(sql::Connection& db, const SettlementRequest& q, bool success)
             "Persisted score/wins/games/highest/reached timestamp differs");
     require(scalar(db, "SELECT COUNT(*) FROM match_settlements" + key) == (success ? "1" : "0"),
             "History/player commit outcomes differ");
+    require(scalar(db, "SELECT COUNT(*) FROM leaderboard_outbox" + key) == (success ? "1" : "0"),
+            "Outbox/history/player commit outcomes differ");
+    if (success)
+    {
+        const auto seasonStart = std::stoll(scalar(db, "SELECT start_time FROM seasons WHERE season_id=1"));
+        const auto encoded = encodeRankingScore(q.isWin ? 1 : 0, q.isWin ? 1000 : 0,
+                                                static_cast<int>(q.endTime - seasonStart));
+        require(scalar(db, "SELECT COUNT(*) FROM leaderboard_outbox" + key + " AND match_sequence=1 "
+            "AND encoded_score=" + std::to_string(encoded) + " AND status=0 AND retry_count=0 "
+            "AND completed_at IS NULL AND created_at>0 AND next_retry_at=created_at") == "1",
+            "Concurrent Outbox payload/version/metadata mismatch");
+    }
     if (success)
         require(scalar(db, "SELECT COUNT(*) FROM match_settlements" + key +
             " AND match_id=" + std::to_string(q.matchId) + " AND match_sequence=1 AND is_win=" +
@@ -437,6 +452,8 @@ void serviceCases(Tests& tests, const Config& config, const std::string& schema,
             require(scalar(observer, "SELECT COUNT(*) FROM player_season_stats" + key + fields +
                 (won ? " AND score_reached_at=" + std::to_string(winner.endTime) : "")) == "1",
                     "Losing season retained partial player update");
+            require(scalar(observer, "SELECT COUNT(*) FROM leaderboard_outbox" + key) == (won ? "1" : "0"),
+                    "Cross-season loser retained an event or winner lost its event");
         }
         require(scalar(observer, "SELECT COUNT(*) FROM match_settlements WHERE match_id=3200003 AND uid=100120030 "
             "AND season_id=" + std::to_string(winner.seasonId) + " AND match_sequence=1 AND is_win=1 AND start_time=" +

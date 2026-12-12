@@ -4,6 +4,7 @@
 #include "repository/ISeasonRepository.h"
 #include "repository/IMatchSettlementRepository.h"
 #include "repository/ITransaction.h"
+#include "repository/IOutboxRepository.h"
 
 #include <map>
 #include <stdexcept>
@@ -133,15 +134,40 @@ private:
     std::vector<std::string>& trace_;
 };
 
+class FakeOutboxRepository final : public IOutboxRepository
+{
+public:
+    explicit FakeOutboxRepository(std::vector<std::string>& trace) : trace_(trace) {}
+    void insertEvent(const OutboxEvent& event) override
+    {
+        ++inserts;
+        trace_.push_back("outbox.insert");
+        if (throwOnInsert) throw std::runtime_error("Injected outbox insert failure");
+        rows.push_back(event);
+        if (throwAfterInsert) throw std::runtime_error("Injected after-outbox failure");
+    }
+    std::vector<OutboxEvent> getPendingEvents(std::int64_t, int) override
+    { throw std::logic_error("Unexpected Service outbox query"); }
+    bool markCompleted(std::int64_t, std::int64_t) override
+    { throw std::logic_error("Unexpected Service outbox completion"); }
+    bool scheduleRetry(std::int64_t, std::int64_t) override
+    { throw std::logic_error("Unexpected Service outbox retry"); }
+    std::vector<OutboxEvent> rows;
+    int inserts = 0;
+    bool throwOnInsert = false, throwAfterInsert = false;
+private:
+    std::vector<std::string>& trace_;
+};
+
 // Models transaction-visible stores for service unit tests, not real MySQL
 // isolation/durability. Each settle call must construct a fresh instance.
 class FakeSettlementTransaction final : public ITransaction
 {
 public:
-    enum class CommitFailure { None, UnknownAfterWrite, RestoreAfterCommit };
+    enum class CommitFailure { None, BeforeCommit, UnknownAfterWrite, RestoreAfterCommit };
     FakeSettlementTransaction(std::vector<std::string>& trace, FakePlayerRepository& players,
-                              FakeMatchSettlementRepository& history)
-        : trace_(trace), players_(players), history_(history) {}
+                              FakeMatchSettlementRepository& history, FakeOutboxRepository& outbox)
+        : trace_(trace), players_(players), history_(history), outbox_(outbox) {}
     void begin(TransactionIsolation isolation = TransactionIsolation::Default) override
     {
         if (current != TransactionState::Idle) throw std::logic_error("Fake transaction is not Idle");
@@ -150,11 +176,14 @@ public:
         if (failBegin) { current = TransactionState::Failed; throw std::runtime_error("Injected begin failure"); }
         playerSnapshot_ = players_.rows;
         historySnapshot_ = history_.rows;
+        outboxSnapshot_ = outbox_.rows;
         current = TransactionState::Active;
     }
     void commit() override
     {
         trace_.push_back("tx.commit");
+        if (failure == CommitFailure::BeforeCommit)
+            throw std::runtime_error("Injected failure before COMMIT");
         if (failure == CommitFailure::UnknownAfterWrite)
         {
             current = TransactionState::CommitUnknown;
@@ -169,6 +198,7 @@ public:
         trace_.push_back("tx.rollback");
         players_.rows = playerSnapshot_;
         history_.rows = historySnapshot_;
+        outbox_.rows = outboxSnapshot_;
         current = TransactionState::RolledBack;
     }
     TransactionState state() const noexcept override { return current; }
@@ -180,7 +210,9 @@ private:
     std::vector<std::string>& trace_;
     FakePlayerRepository& players_;
     FakeMatchSettlementRepository& history_;
+    FakeOutboxRepository& outbox_;
     std::map<PlayerKey, PlayerSeasonStats> playerSnapshot_;
     std::map<HistoryKey, MatchSettlement> historySnapshot_;
+    std::vector<OutboxEvent> outboxSnapshot_;
 };
 } // namespace settlement_test
