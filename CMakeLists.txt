@@ -29,6 +29,8 @@ endif()
 
 add_executable(GameLeaderboard
   src/main.cpp
+  src/cache/RedisConnection.cpp
+  src/cache/RedisConnection.h
   src/service/RankCalculator.cpp
   src/service/RankingEncoder.cpp
   src/repository/MySqlConnection.cpp
@@ -99,6 +101,15 @@ target_link_libraries(RedisConnectorSmoke PRIVATE hiredis::hiredis)
 add_test(NAME RedisConnectorSmoke COMMAND RedisConnectorSmoke)
 set_tests_properties(RedisConnectorSmoke PROPERTIES
     LABELS "integration;redis;smoke" SKIP_RETURN_CODE 77 TIMEOUT 20)
+
+add_executable(RedisConnectionIntegrationTest
+    tests/RedisConnectionIntegrationTest.cpp
+    src/cache/RedisConnection.cpp)
+target_include_directories(RedisConnectionIntegrationTest PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_link_libraries(RedisConnectionIntegrationTest PRIVATE hiredis::hiredis)
+add_test(NAME RedisConnectionIntegrationTest COMMAND RedisConnectionIntegrationTest)
+set_tests_properties(RedisConnectionIntegrationTest PROPERTIES
+    LABELS "integration;redis;connection" SKIP_RETURN_CODE 77 TIMEOUT 60)
 
 # Credentials are read only at test runtime; compile the unchanged real sources.
 add_executable(MySqlPlayerRepositoryIntegrationTest
