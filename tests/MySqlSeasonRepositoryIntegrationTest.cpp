@@ -273,6 +273,31 @@ void repositoryTests(Tests &tests, const Config &config, const std::string &sche
     for (const int status : {-1, 3, -128, 127})
         tests.run("season/invalid-stored-status/" + std::to_string(status),
                   [&] { invalidStatusTest(corruptDb, corruptRepo, status); });
+    for (const auto& [start, end] : std::vector<std::pair<std::int64_t, std::int64_t>>{
+        {5000000000LL, 5000000000LL}, {5000000000LL, 4999999999LL},
+        {5000000000LL, 5031449601LL},
+        {(std::numeric_limits<std::int64_t>::min)(), (std::numeric_limits<std::int64_t>::max)()}})
+        tests.run("season/invalid-stored-period/" + std::to_string(start) + "/" + std::to_string(end), [&] {
+            auto& connection = corruptDb.getConnection();
+            const auto write = [&](std::int64_t from, std::int64_t to) {
+                std::unique_ptr<sql::PreparedStatement> stmt(connection.prepareStatement(
+                    "UPDATE seasons SET start_time=?,end_time=? WHERE season_id=91"));
+                stmt->setInt64(1, from);
+                stmt->setInt64(2, to);
+                stmt->executeUpdate();
+            };
+            write(start, end);
+            try
+            {
+                bool rejected = false;
+                try { corruptRepo.getSeason(91); }
+                catch (const sql::SQLException&) { throw; }
+                catch (const std::runtime_error&) { rejected = true; }
+                require(rejected, "Invalid stored season period was accepted");
+            }
+            catch (...) { write(5000000000LL, 5000000100LL); throw; }
+            write(5000000000LL, 5000000100LL);
+        });
     tests.run("season/closed-connection-exception-propagates", [&] {
         MySqlConnection closed(config.host, config.user, config.password, schema);
         MySqlSeasonRepository repository(closed);
@@ -343,7 +368,7 @@ int main()
                                 "(95,9223372036854775806,9223372036854775807,0)");
                 require(scalar(*admin, "SELECT COUNT(*) FROM information_schema.table_constraints "
                                        "WHERE constraint_schema=DATABASE() AND table_name='seasons' "
-                                       "AND constraint_type='CHECK' AND enforced='YES'") == "4",
+                                       "AND constraint_type='CHECK' AND enforced='YES'") == "5",
                         "Canonical seasons CHECK constraints must remain enforced");
             }))
             return tests.finish();

@@ -10,6 +10,7 @@
 #include "RankCalculator.h"
 #include "RankingEncoder.h"
 #include "model/OutboxEvent.h"
+#include "common/TimeRules.h"
 #include "repository/TransactionGuard.h"
 
 namespace
@@ -103,6 +104,14 @@ SettlementResponse SettlementService::settle(const SettlementRequest& request, I
             }
         }
 
+        // Apply the NEW upper limit only after immutable history replay/conflict.
+        // Basic validation already established end > start > 0: no int64 overflow.
+        if (request.endTime - request.startTime > TimeRules::MaxMatchDurationSeconds)
+        {
+            response.status = SettlementStatus::InvalidRequest;
+            return response;
+        }
+
         // 5. 赛季校验
         phase = "season-read";
         std::optional<Season> season = seasonRepository_.getSeason(request.seasonId);
@@ -114,6 +123,8 @@ SettlementResponse SettlementService::settle(const SettlementRequest& request, I
         }
 
         const auto& seasonStat = season.value();
+        if (!TimeRules::validSeasonPeriod(seasonStat.startTime, seasonStat.endTime))
+            throw std::runtime_error("Invalid season time range");
 
         if (seasonStat.status == SeasonStatus::Archived)
         {
@@ -191,11 +202,14 @@ SettlementResponse SettlementService::settle(const SettlementRequest& request, I
             playerSeasonStats.totalGames
         );
 
+        // Reject malformed historical state before subtracting (including INT64_MIN).
+        if (!playerSeasonStats.scoreReachedAt || *playerSeasonStats.scoreReachedAt < seasonStat.startTime)
+            throw std::runtime_error("Invalid ranking reached time");
         std::int64_t elapsedSeconds =
             playerSeasonStats.scoreReachedAt.value()
             - seasonStat.startTime;
 
-        if (elapsedSeconds < 0 || elapsedSeconds > 31536000)
+        if (elapsedSeconds < 0 || elapsedSeconds > TimeRules::MaxRankingElapsedSeconds)
         {
             throw std::runtime_error("Invalid ranking elapsed time");
         }

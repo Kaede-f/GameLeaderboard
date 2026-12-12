@@ -29,6 +29,7 @@ endif()
 
 add_executable(GameLeaderboard
   src/main.cpp
+  src/common/TimeRules.h
   src/cache/RedisConnection.cpp
   src/cache/RedisConnection.h
   src/repository/ILeaderboardRepository.h
@@ -131,6 +132,20 @@ target_link_libraries(MySqlOutboxRepositoryIntegrationTest PRIVATE ${GAMELEADERB
 add_test(NAME MySqlOutboxRepositoryIntegrationTest COMMAND MySqlOutboxRepositoryIntegrationTest)
 set_tests_properties(MySqlOutboxRepositoryIntegrationTest PROPERTIES
     LABELS "integration;mysql;outbox" SKIP_RETURN_CODE 77 TIMEOUT 180
+    RESOURCE_LOCK gl004_mysql RUN_SERIAL TRUE)
+
+add_executable(SeasonDurationMigrationIntegrationTest
+    tests/SeasonDurationMigrationIntegrationTest.cpp
+    src/repository/MySqlConnection.cpp
+    src/repository/MySqlSeasonRepository.cpp)
+target_include_directories(SeasonDurationMigrationIntegrationTest PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_compile_definitions(SeasonDurationMigrationIntegrationTest PRIVATE
+    GL_SQL_DIRECTORY="${CMAKE_CURRENT_SOURCE_DIR}/sql"
+    GL_FIXTURE_DIRECTORY="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
+target_link_libraries(SeasonDurationMigrationIntegrationTest PRIVATE ${GAMELEADERBOARD_MYSQL_TARGET})
+add_test(NAME SeasonDurationMigrationIntegrationTest COMMAND SeasonDurationMigrationIntegrationTest)
+set_tests_properties(SeasonDurationMigrationIntegrationTest PROPERTIES
+    LABELS "integration;mysql;migration;duration" SKIP_RETURN_CODE 77 TIMEOUT 120
     RESOURCE_LOCK gl004_mysql RUN_SERIAL TRUE)
 
 # Credentials are read only at test runtime; compile the unchanged real sources.

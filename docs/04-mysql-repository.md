@@ -85,6 +85,6 @@ ctest --test-dir out/build/x64-release -LE integration --verbose --output-on-fai
 
 辅助脚本仅读取进程变量；Windows 下缺失时从用户变量补充到当前进程，避免已打开的终端环境过旧。不会修改持久环境。脚本额外检查 CTest 的 skip，避免 CTest 总退出码为 0 却没有执行数据库测试。VS Test Explorer/CTest 同样在运行时读取 IDE 进程环境，用户变量刚变动时应重新打开 IDE，或使用该脚本。
 
-测试覆盖 SELECT 完整字段、不存在、NULL/非 NULL；INSERT/UPDATE 正常与非法边界、重复键、不存在及失败后恢复；跨赛季隔离、销毁连接后的持久化、当前 16 项 CHECK、19 项 NOT NULL、主外键、索引和默认值、脚本重跑不覆盖，以及三种 CLIENT_FOUND_ROWS 模式。GL-004 历史报告中的 15/18 对应当时表结构，GL-006-T01 新增一列及一项 CHECK。每次拒绝写入都比较三张表的完整快照。SQL 脚本执行器仅支持本项目当前逐句 SQL 和整行注释；未来加入存储过程、DELIMITER 或字符串内分号时需调整测试执行方式。
+测试覆盖 SELECT 完整字段、不存在、NULL/非 NULL；INSERT/UPDATE 正常与非法边界、重复键、不存在及失败后恢复；跨赛季隔离、销毁连接后的持久化、原三表当前 17 项 CHECK、19 项 NOT NULL、主外键、索引和默认值、脚本重跑不覆盖，以及三种 CLIENT_FOUND_ROWS 模式。GL-004 历史报告中的 15/18 对应当时结构；GL-006-T01 新增一列及一项 CHECK，GL-007-T05 补充赛季时长 CHECK。Outbox 的九项 CHECK 由独立测试验证，不混入原三表计数。每次拒绝写入都比较三张表的完整快照。SQL 脚本执行器仅支持本项目当前逐句 SQL 和整行注释；未来加入存储过程、DELIMITER 或字符串内分号时需调整测试执行方式。
 
 真实执行数量、首轮测试问题、修复后的结果和未验证范围见 [本轮验收报告](05-gl004-validation-report.md)，原始日志位于 `out/gl004-repository-validation/`。

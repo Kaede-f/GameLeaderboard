@@ -227,13 +227,13 @@ void schemaTests(Tests &tests, sql::Connection &conn)
                              "AND engine='InnoDB'") == "3",
                 "Expected three InnoDB tables");
     });
-    tests.run("schema/16-enforced-checks", [&] {
+    tests.run("schema/17-enforced-checks", [&] {
         require(scalar(conn, "SELECT COUNT(*) FROM information_schema.table_constraints WHERE "
                              "constraint_schema=DATABASE() AND table_name IN "
                              "('seasons','player_season_stats','match_settlements') "
                              "AND constraint_type='CHECK' AND enforced='YES'") ==
-                    "16",
-                "All 16 CHECK constraints must be enforced");
+                    "17",
+                "All 17 original-table CHECK constraints must be enforced");
     });
     tests.run("schema/only-timestamp-nullable", [&] {
         require(scalar(conn, "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=DATABASE() "

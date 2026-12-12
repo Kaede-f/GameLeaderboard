@@ -4,6 +4,7 @@
 #include "repository/MySqlTransaction.h"
 #include "repository/MySqlOutboxRepository.h"
 #include "service/RankingEncoder.h"
+#include "common/TimeRules.h"
 #include "service/SettlementService.h"
 #include "support/SettlementTestSupport.h"
 
@@ -261,6 +262,7 @@ void runCases(Tests &tests, const Config &config, const std::string &schema, sql
         return service.settle(req, transaction);
     };
     std::map<std::pair<std::int64_t, int>, MatchSettlement> histories;
+    std::size_t legacyHistoryCount = 0;
     auto success = [&](const std::string &name, const SettlementRequest &req, const PlayerSeasonStats &row) {
         expected[{row.uid, row.seasonId}] = row;
         tests.run(name, [&] {
@@ -487,21 +489,74 @@ void runCases(Tests &tests, const Config &config, const std::string &schema, sql
         responseIs(settle(q), q.matchId, q.uid, SettlementStatus::Success);
         require(snapshot(admin) == committed, "Response-loss retry generated another write/event");
     });
-    auto atLimit = request(errorPlayer, 1, 4, true, 9401, s1Start + 31536000);
-    atLimit.startTime = s1Start + 10;
-    success("mysql/outbox-elapsed-365-day-inclusive", atLimit,
-            {errorPlayer, 1, 54, 4, 4, atLimit.endTime, 54});
+    constexpr int boundaryPlayer = 100100006;
+    const auto seasonEnd = s1Start + TimeRules::MaxSeasonDurationSeconds;
+    execute(admin, "INSERT INTO seasons VALUES(4," + std::to_string(s1Start) + "," +
+        std::to_string(seasonEnd) + ",0)");
+    players.insertPlayerStats({boundaryPlayer, 4, 0, 0, 0, std::nullopt, 0});
+    auto atLimit = request(boundaryPlayer, 4, 1, true, 9401,
+        seasonEnd - 1 + TimeRules::MaxMatchDurationSeconds);
+    atLimit.startTime = seasonEnd - 1;
+    success("mysql/max-season-last-second-plus-24h-cross-boundary", atLimit,
+            {boundaryPlayer, 4, 1, 1, 1, atLimit.endTime, 1});
     auto overLimit = atLimit;
     overLimit.matchId = 9402;
-    overLimit.matchSequence = 5;
+    overLimit.matchSequence = 2;
     ++overLimit.endTime;
-    reject("mysql/outbox-elapsed-over-365-days-rolls-back", overLimit, SettlementStatus::DatabaseError);
+    reject("mysql/new-match-over-24h-no-writes", overLimit, SettlementStatus::InvalidRequest);
+    auto atSeasonEnd = atLimit;
+    atSeasonEnd.matchId = 9403;
+    atSeasonEnd.matchSequence = 2;
+    atSeasonEnd.startTime = seasonEnd;
+    atSeasonEnd.endTime = seasonEnd + 1;
+    reject("mysql/start-at-max-season-end-rejected", atSeasonEnd, SettlementStatus::InvalidRequest);
+    tests.run("mysql/corrupt-retained-ranking-time-still-rolls-back-all-writes", [&] {
+        const auto validTime = *expected.at({zeroPlayer, 1}).scoreReachedAt;
+        execute(admin, "UPDATE player_season_stats SET score_reached_at=" + std::to_string(s1Start + 31536001) +
+            " WHERE uid=" + std::to_string(zeroPlayer) + " AND season_id=1");
+        try
+        {
+            const auto corrupted = snapshot(admin);
+            const auto q = request(zeroPlayer, 1, 3, false, 9404, s1Start + 1000);
+            MySqlTransaction tx(db);
+            responseIs(service.settle(q, tx), q.matchId, q.uid, SettlementStatus::DatabaseError);
+            require(tx.state() == TransactionState::RolledBack && snapshot(admin) == corrupted,
+                    "Defensive encoding failure persisted part of the three writes");
+        }
+        catch (...) {
+            execute(admin, "UPDATE player_season_stats SET score_reached_at=" + std::to_string(validTime) +
+                " WHERE uid=" + std::to_string(zeroPlayer) + " AND season_id=1");
+            throw;
+        }
+        execute(admin, "UPDATE player_season_stats SET score_reached_at=" + std::to_string(validTime) +
+            " WHERE uid=" + std::to_string(zeroPlayer) + " AND season_id=1");
+    });
+    tests.run("mysql/legacy-overlong-history-replay-and-conflict-no-new-event", [&] {
+        constexpr int uid = 100100007;
+        const SettlementRequest q{9405, uid, 1, 1, true, s1Start + 10,
+            s1Start + 10 + TimeRules::MaxMatchDurationSeconds + 1};
+        const PlayerSeasonStats row{uid, 1, 1, 1, 1, q.endTime, 1};
+        players.insertPlayerStats(row);
+        const MatchSettlement record{q.matchId, q.uid, 1, 1, true, q.startTime, q.endTime, 0, 1};
+        history.insertSettlement(record); // A pre-upgrade immutable history fixture; no Outbox backfill.
+        expected[{uid, 1}] = row;
+        histories[{q.matchId, uid}] = record;
+        ++legacyHistoryCount;
+        const auto before = snapshot(admin);
+        responseIs(settle(q), q.matchId, uid, SettlementStatus::Success);
+        auto conflict = q;
+        conflict.isWin = false;
+        responseIs(settle(conflict), q.matchId, uid, SettlementStatus::RequestConflict);
+        require(snapshot(admin) == before && scalar(admin, "SELECT COUNT(*) FROM leaderboard_outbox WHERE uid=" +
+            std::to_string(uid)) == "0", "Legacy replay/conflict changed persisted state");
+    });
     tests.run("mysql/all-success-histories-match-and-persist", [&] {
         MySqlConnection reconnected(config.host, config.user, config.password, schema);
         MySqlMatchSettlementRepository reader(reconnected);
         require(scalar(admin, "SELECT COUNT(*) FROM match_settlements") == std::to_string(histories.size()),
                 "Unexpected history row count");
-        require(scalar(admin, "SELECT COUNT(*) FROM leaderboard_outbox") == std::to_string(histories.size()),
+        require(scalar(admin, "SELECT COUNT(*) FROM leaderboard_outbox") ==
+                    std::to_string(histories.size() - legacyHistoryCount),
                 "Expected one durable event per newly committed history");
         for (const auto& [key, row] : histories) historyEqual(reader.getSettlement(key.first, key.second), row);
     });
@@ -579,7 +634,7 @@ int main()
                            "constraint_schema=DATABASE() AND table_name IN "
                            "('seasons','player_season_stats','match_settlements') "
                            "AND constraint_type='CHECK' AND enforced='YES'") ==
-                        "16",
+                        "17",
                     "Canonical constraints changed");
         });
     }

@@ -1,6 +1,7 @@
 #include "RankingEncoder.h"
+#include "common/TimeRules.h"
 
-constexpr int MAX_SECONDS = 31536000;
+constexpr int MAX_SECONDS = TimeRules::MaxRankingElapsedSeconds;
 constexpr int MAX_SCORE = 735;
 constexpr int MAX_WIN_RATE_CODE = 1000;
 

@@ -2,6 +2,7 @@
 #include "support/FakeSettlementRepositories.h"
 #include "support/SettlementTestSupport.h"
 #include "service/RankingEncoder.h"
+#include "common/TimeRules.h"
 
 #include <algorithm>
 #include <chrono>
@@ -458,17 +459,13 @@ int main()
                                std::int64_t{31536001}, (std::numeric_limits<std::int64_t>::max)() - 1000})
         tests.run("outbox/elapsed-boundary/" + std::to_string(elapsed), [&] {
             Fixture f;
-            if (elapsed <= 0)
-            {
-                f.row().score = 0;
-                f.request.isWin = false;
-                f.row().scoreReachedAt = 1000 + elapsed;
-            }
-            else f.request.endTime = 1000 + elapsed;
+            // Synthetic retained historical timestamp, not an overlong new match.
+            f.row().score = 0;
+            f.request.isWin = false;
+            f.row().scoreReachedAt = 1000 + elapsed;
             if (elapsed >= 0 && elapsed <= 31536000)
             {
-                const auto reached = elapsed == 0 ? 1000 : f.request.endTime;
-                succeeded(f, {100000001, 1, elapsed == 0 ? 0 : 94, elapsed == 0 ? 4 : 5, 11, reached, 100});
+                succeeded(f, {100000001, 1, 0, 4, 11, 1000 + elapsed, 100});
             }
             else
             {
@@ -486,6 +483,60 @@ int main()
         responseIs(f.settle(), 88, 100000001, SettlementStatus::DatabaseError);
         unchanged(f.players.rows, before);
         require(f.outbox.inserts == 0 && f.history.rows.empty(), "Encoder sentinel was persisted");
+    });
+    for (const auto duration : {std::int64_t{86400}, std::int64_t{86401},
+                                (std::numeric_limits<std::int64_t>::max)() - 1500})
+        tests.run("duration/new-match/" + std::to_string(duration), [&] {
+            Fixture f;
+            f.request.endTime = f.request.startTime + duration;
+            if (duration <= TimeRules::MaxMatchDurationSeconds)
+                succeeded(f, {100000001, 1, 94, 5, 11, f.request.endTime, 100});
+            else rejected(f, SettlementStatus::InvalidRequest, 0, 1);
+        });
+    for (const auto duration : {std::int64_t{31449600}, std::int64_t{31449601}, std::int64_t{0}, std::int64_t{-1}})
+        tests.run("duration/season/" + std::to_string(duration), [&] {
+            Fixture f;
+            f.seasons.rows[1].endTime = 1000 + duration;
+            if (duration == TimeRules::MaxSeasonDurationSeconds)
+                succeeded(f, {100000001, 1, 94, 5, 11, 1600, 100});
+            else rejected(f, SettlementStatus::DatabaseError, 1, 1);
+        });
+    tests.run("duration/last-second-maximum-season-plus-24-hours", [&] {
+        Fixture f;
+        f.seasons.rows[1].endTime = 1000 + TimeRules::MaxSeasonDurationSeconds;
+        f.request.startTime = f.seasons.rows[1].endTime - 1;
+        f.request.endTime = f.request.startTime + TimeRules::MaxMatchDurationSeconds;
+        succeeded(f, {100000001, 1, 94, 5, 11, f.request.endTime, 100});
+        require(decodeRankingScore(f.outbox.rows[0].encodedScore).elapsedSeconds == 31535999,
+                "Last-second boundary encoded incorrectly");
+    });
+    tests.run("duration/delayed-arrival-uses-trusted-end-not-receipt", [&] {
+        Fixture f;
+        succeeded(f, {100000001, 1, 94, 5, 11, 1600, 100});
+        require(f.outbox.rows[0].createdAt > f.request.endTime && f.row().scoreReachedAt == 1600,
+                "Receipt time replaced ranking time");
+    });
+    tests.run("duration/legacy-overlong-history-replay-and-conflict-precede-new-checks", [&] {
+        Fixture f;
+        f.request.endTime = f.request.startTime + TimeRules::MaxMatchDurationSeconds + 1;
+        f.history.rows[{88, 100000001}] = {88, 100000001, 1, 11, true,
+            f.request.startTime, f.request.endTime, 93, 94};
+        f.seasons.throwOnRead = true;
+        responseIs(f.settle(), 88, 100000001, SettlementStatus::Success);
+        f.request.isWin = false;
+        responseIs(f.settle(), 88, 100000001, SettlementStatus::RequestConflict);
+        require(f.seasons.reads == 0 && f.players.updates == 0 && f.outbox.inserts == 0,
+                "Legacy replay/conflict performed new work");
+    });
+    tests.run("duration/corrupt-int64-min-reached-time-rolls-back-without-overflow", [&] {
+        Fixture f;
+        f.row().score = 0;
+        f.row().scoreReachedAt = (std::numeric_limits<std::int64_t>::min)();
+        f.request.isWin = false;
+        const auto before = f.players.rows;
+        responseIs(f.settle(), 88, 100000001, SettlementStatus::DatabaseError);
+        unchanged(f.players.rows, before);
+        require(f.history.rows.empty() && f.outbox.rows.empty(), "Corrupt timestamp left partial writes");
     });
     return tests.finish();
 }

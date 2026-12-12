@@ -11,7 +11,10 @@ CREATE TABLE IF NOT EXISTS seasons (
     CONSTRAINT chk_seasons_id CHECK (season_id > 0),
     CONSTRAINT chk_seasons_start CHECK (start_time > 0),
     CONSTRAINT chk_seasons_end CHECK (end_time > start_time),
-    CONSTRAINT chk_seasons_status CHECK (status IN (0, 1, 2))
+    CONSTRAINT chk_seasons_status CHECK (status IN (0, 1, 2)),
+    CONSTRAINT chk_seasons_duration CHECK (
+        CAST(end_time AS DECIMAL(20,0)) - CAST(start_time AS DECIMAL(20,0)) BETWEEN 1 AND 31449600
+    )
 ) ENGINE=InnoDB;
 
 CREATE TABLE IF NOT EXISTS player_season_stats (
