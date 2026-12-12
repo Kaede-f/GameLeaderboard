@@ -18,6 +18,7 @@ if(MSVC)
 endif()
 
 find_package(mysql-concpp CONFIG REQUIRED)
+find_package(hiredis CONFIG REQUIRED)
 if(TARGET mysql::concpp-jdbc-static)
     set(GAMELEADERBOARD_MYSQL_TARGET mysql::concpp-jdbc-static)
 elseif(TARGET mysql::concpp-jdbc)
@@ -51,7 +52,7 @@ add_executable(GameLeaderboard
 )
 
 target_include_directories(GameLeaderboard PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
-target_link_libraries(GameLeaderboard PRIVATE ${GAMELEADERBOARD_MYSQL_TARGET})
+target_link_libraries(GameLeaderboard PRIVATE ${GAMELEADERBOARD_MYSQL_TARGET} hiredis::hiredis)
 
 enable_testing()
 
@@ -91,6 +92,13 @@ set_tests_properties(MySqlConnectorSmoke PROPERTIES TIMEOUT 10)
 
 set_tests_properties(RankCalculatorTest RankingEncoderTest PROPERTIES LABELS "unit")
 set_tests_properties(MySqlConnectorSmoke PROPERTIES LABELS "smoke;no_database")
+
+# Runtime configuration only; AUTH (if configured) and PING never modify keys.
+add_executable(RedisConnectorSmoke tests/RedisConnectorSmoke.cpp)
+target_link_libraries(RedisConnectorSmoke PRIVATE hiredis::hiredis)
+add_test(NAME RedisConnectorSmoke COMMAND RedisConnectorSmoke)
+set_tests_properties(RedisConnectorSmoke PROPERTIES
+    LABELS "integration;redis;smoke" SKIP_RETURN_CODE 77 TIMEOUT 20)
 
 # Credentials are read only at test runtime; compile the unchanged real sources.
 add_executable(MySqlPlayerRepositoryIntegrationTest
