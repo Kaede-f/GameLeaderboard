@@ -31,6 +31,9 @@ add_executable(GameLeaderboard
   src/main.cpp
   src/cache/RedisConnection.cpp
   src/cache/RedisConnection.h
+  src/repository/ILeaderboardRepository.h
+  src/repository/RedisLeaderboardRepository.h
+  src/repository/RedisLeaderboardRepository.cpp
   src/service/RankCalculator.cpp
   src/service/RankingEncoder.cpp
   src/repository/MySqlConnection.cpp
@@ -212,6 +215,17 @@ set_tests_properties(MySqlTransactionIntegrationTest PROPERTIES
     RESOURCE_LOCK gl004_mysql RUN_SERIAL TRUE)
 
 find_package(Threads REQUIRED)
+add_executable(RedisLeaderboardRepositoryIntegrationTest
+    tests/RedisLeaderboardRepositoryIntegrationTest.cpp
+    src/cache/RedisConnection.cpp
+    src/repository/RedisLeaderboardRepository.cpp
+    src/service/RankingEncoder.cpp)
+target_include_directories(RedisLeaderboardRepositoryIntegrationTest PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_link_libraries(RedisLeaderboardRepositoryIntegrationTest PRIVATE hiredis::hiredis Threads::Threads)
+add_test(NAME RedisLeaderboardRepositoryIntegrationTest COMMAND RedisLeaderboardRepositoryIntegrationTest)
+set_tests_properties(RedisLeaderboardRepositoryIntegrationTest PROPERTIES
+    LABELS "integration;redis;leaderboard" SKIP_RETURN_CODE 77 TIMEOUT 60)
+
 add_executable(MySqlLockingReadIntegrationTest
     tests/MySqlLockingReadIntegrationTest.cpp
     src/repository/MySqlConnection.cpp
