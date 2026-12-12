@@ -223,7 +223,9 @@ void schemaCases(Tests &tests, sql::Connection &connection, const std::string &p
     });
     tests.run(path + "/all-checks-enforced", [&] {
         require(scalar(connection, "SELECT COUNT(*) FROM information_schema.table_constraints WHERE "
-                                   "constraint_schema=DATABASE() AND constraint_type='CHECK' AND enforced='YES'") ==
+                                   "constraint_schema=DATABASE() AND table_name IN "
+                                   "('seasons','player_season_stats','match_settlements') "
+                                   "AND constraint_type='CHECK' AND enforced='YES'") ==
                     "16", "Expected all 16 enforced CHECK constraints");
     });
     if (!tests.run(path + "/independent-ddl-fixtures", [&] {

@@ -223,21 +223,27 @@ void schemaTests(Tests &tests, sql::Connection &conn)
 {
     tests.run("schema/three-innodb-tables", [&] {
         require(scalar(conn, "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() "
+                             "AND table_name IN ('seasons','player_season_stats','match_settlements') "
                              "AND engine='InnoDB'") == "3",
                 "Expected three InnoDB tables");
     });
     tests.run("schema/16-enforced-checks", [&] {
         require(scalar(conn, "SELECT COUNT(*) FROM information_schema.table_constraints WHERE "
-                             "constraint_schema=DATABASE() AND constraint_type='CHECK' AND enforced='YES'") ==
+                             "constraint_schema=DATABASE() AND table_name IN "
+                             "('seasons','player_season_stats','match_settlements') "
+                             "AND constraint_type='CHECK' AND enforced='YES'") ==
                     "16",
                 "All 16 CHECK constraints must be enforced");
     });
     tests.run("schema/only-timestamp-nullable", [&] {
         require(scalar(conn, "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=DATABASE() "
+                             "AND table_name IN ('seasons','player_season_stats','match_settlements') "
                              "AND is_nullable='YES'") == "1",
                 "Wrong nullable column count");
         require(scalar(conn, "SELECT column_name FROM information_schema.columns WHERE "
-                             "table_schema=DATABASE() AND is_nullable='YES'") == "score_reached_at",
+                             "table_schema=DATABASE() AND table_name IN "
+                             "('seasons','player_season_stats','match_settlements') "
+                             "AND is_nullable='YES'") == "score_reached_at",
                 "Wrong nullable column");
     });
     for (const auto &[table, key] :

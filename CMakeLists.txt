@@ -34,6 +34,10 @@ add_executable(GameLeaderboard
   src/repository/ILeaderboardRepository.h
   src/repository/RedisLeaderboardRepository.h
   src/repository/RedisLeaderboardRepository.cpp
+  src/model/OutboxEvent.h
+  src/repository/IOutboxRepository.h
+  src/repository/MySqlOutboxRepository.h
+  src/repository/MySqlOutboxRepository.cpp
   src/service/RankCalculator.cpp
   src/service/RankingEncoder.cpp
   src/repository/MySqlConnection.cpp
@@ -113,6 +117,21 @@ target_link_libraries(RedisConnectionIntegrationTest PRIVATE hiredis::hiredis)
 add_test(NAME RedisConnectionIntegrationTest COMMAND RedisConnectionIntegrationTest)
 set_tests_properties(RedisConnectionIntegrationTest PROPERTIES
     LABELS "integration;redis;connection" SKIP_RETURN_CODE 77 TIMEOUT 60)
+
+add_executable(MySqlOutboxRepositoryIntegrationTest
+    tests/MySqlOutboxRepositoryIntegrationTest.cpp
+    src/repository/MySqlConnection.cpp
+    src/repository/MySqlOutboxRepository.cpp
+    src/repository/MySqlTransaction.cpp
+    src/repository/TransactionGuard.cpp
+    src/service/RankingEncoder.cpp)
+target_include_directories(MySqlOutboxRepositoryIntegrationTest PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_compile_definitions(MySqlOutboxRepositoryIntegrationTest PRIVATE GL_SQL_DIRECTORY="${CMAKE_CURRENT_SOURCE_DIR}/sql")
+target_link_libraries(MySqlOutboxRepositoryIntegrationTest PRIVATE ${GAMELEADERBOARD_MYSQL_TARGET})
+add_test(NAME MySqlOutboxRepositoryIntegrationTest COMMAND MySqlOutboxRepositoryIntegrationTest)
+set_tests_properties(MySqlOutboxRepositoryIntegrationTest PROPERTIES
+    LABELS "integration;mysql;outbox" SKIP_RETURN_CODE 77 TIMEOUT 180
+    RESOURCE_LOCK gl004_mysql RUN_SERIAL TRUE)
 
 # Credentials are read only at test runtime; compile the unchanged real sources.
 add_executable(MySqlPlayerRepositoryIntegrationTest
