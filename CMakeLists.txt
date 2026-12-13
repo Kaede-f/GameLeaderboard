@@ -270,8 +270,11 @@ target_include_directories(CrossStorageReliabilityTest PRIVATE "${CMAKE_CURRENT_
 target_compile_definitions(CrossStorageReliabilityTest PRIVATE GL_SQL_DIRECTORY="${CMAKE_CURRENT_SOURCE_DIR}/sql")
 target_link_libraries(CrossStorageReliabilityTest PRIVATE
     hiredis::hiredis ${GAMELEADERBOARD_MYSQL_TARGET} Threads::Threads)
+# Keep evidence separate per build tree; callers may archive each acceptance run.
+set(GL_CROSS_STORAGE_EVIDENCE_FILE "${CMAKE_CURRENT_BINARY_DIR}/validation/cross-storage-evidence.jsonl"
+    CACHE FILEPATH "Cross-storage integration test evidence output")
 add_test(NAME CrossStorageReliabilityTest COMMAND CrossStorageReliabilityTest
-    --evidence-file "${CMAKE_CURRENT_SOURCE_DIR}/out/gl007-t07-validation/evidence.jsonl")
+    --evidence-file "${GL_CROSS_STORAGE_EVIDENCE_FILE}")
 set_tests_properties(CrossStorageReliabilityTest PROPERTIES
     LABELS "integration;mysql;redis;outbox;reliability" SKIP_RETURN_CODE 77 TIMEOUT 600
     RESOURCE_LOCK gl004_mysql RUN_SERIAL TRUE)
