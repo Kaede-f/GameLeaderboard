@@ -1,5 +1,7 @@
 # GL-007-T04：持久化排行榜投影事件
 
+> T04 阶段的十字段、九 CHECK 和两状态说明/测试结果保留为历史记录。T06 新增 Failed、last_error_code/failed_at、原子失败计数及 004 迁移，现行契约见 [T06 报告](22-gl007-t06-outbox-worker.md)；不重跑实际开发库的旧迁移。
+
 日期：2026-12-12；[Issue #13](https://github.com/Kaede-f/GameLeaderboard/issues/13)；分支 `feature/GL-007-redis-projection`，前置提交 `00fe471`。
 
 ## 数据模型、表与索引

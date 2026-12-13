@@ -2,11 +2,13 @@
 
 #include <cstdint>
 #include <optional>
+#include <string>
 
 enum class OutboxStatus : int
 {
     Pending = 0,
-    Completed = 1
+    Completed = 1,
+    Failed = 2
 };
 
 struct OutboxEvent
@@ -21,4 +23,6 @@ struct OutboxEvent
     std::int64_t nextRetryAt = 0; // Unix seconds, >= createdAt.
     std::int64_t createdAt = 0;   // Positive Unix seconds.
     std::optional<std::int64_t> completedAt;
+    std::optional<std::string> lastErrorCode; // Sanitized category, never exception what().
+    std::optional<std::int64_t> failedAt;
 };

@@ -75,6 +75,8 @@ CREATE TABLE IF NOT EXISTS leaderboard_outbox (
     next_retry_at BIGINT NOT NULL,
     created_at BIGINT NOT NULL,
     completed_at BIGINT NULL DEFAULT NULL,
+    last_error_code VARCHAR(64) NULL DEFAULT NULL,
+    failed_at BIGINT NULL DEFAULT NULL,
     PRIMARY KEY (id),
     UNIQUE KEY uq_outbox_player_sequence (uid, season_id, match_sequence),
     KEY idx_outbox_pending (status, next_retry_at, id),
@@ -87,12 +89,15 @@ CREATE TABLE IF NOT EXISTS leaderboard_outbox (
         AND (encoded_score & 33554431) <= 31536000
     ),
     CONSTRAINT chk_outbox_sequence CHECK (match_sequence > 0),
-    CONSTRAINT chk_outbox_status CHECK (status IN (0, 1)),
+    CONSTRAINT chk_outbox_status_v2 CHECK (status IN (0, 1, 2)),
     CONSTRAINT chk_outbox_retry CHECK (retry_count >= 0),
     CONSTRAINT chk_outbox_created CHECK (created_at > 0),
     CONSTRAINT chk_outbox_next_retry CHECK (next_retry_at >= created_at),
-    CONSTRAINT chk_outbox_completed CHECK (
-        (status = 0 AND completed_at IS NULL)
-        OR (status = 1 AND completed_at IS NOT NULL AND completed_at >= created_at)
+    CONSTRAINT chk_outbox_error_code CHECK (last_error_code IS NULL OR CHAR_LENGTH(last_error_code) BETWEEN 1 AND 64),
+    CONSTRAINT chk_outbox_lifecycle CHECK (
+        (status = 0 AND completed_at IS NULL AND failed_at IS NULL)
+        OR (status = 1 AND completed_at IS NOT NULL AND completed_at >= created_at AND failed_at IS NULL)
+        OR (status = 2 AND completed_at IS NULL AND failed_at IS NOT NULL AND failed_at >= created_at
+            AND retry_count > 0 AND last_error_code IS NOT NULL AND CHAR_LENGTH(last_error_code) > 0)
     )
 ) ENGINE=InnoDB;

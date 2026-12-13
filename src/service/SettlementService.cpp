@@ -26,11 +26,12 @@ SettlementService::SettlementService(
     IPlayerRepository& repository,
     ISeasonRepository& seasonRepository,
     IMatchSettlementRepository& matchSettlementRepository,
-    IOutboxRepository& outboxRepository)
+    IOutboxRepository& outboxRepository,
+    std::function<void()> onCommitted)
     : repository_(repository),
     seasonRepository_(seasonRepository),
     matchSettlementRepository_(matchSettlementRepository),
-    outboxRepository_(outboxRepository) {}
+    outboxRepository_(outboxRepository), onCommitted_(std::move(onCommitted)) {}
 
 SettlementResponse SettlementService::settle(const SettlementRequest& request, ITransaction& transaction)
 {
@@ -63,6 +64,15 @@ SettlementResponse SettlementService::settle(const SettlementRequest& request, I
 
     const char* phase = "begin";
     bool insertingHistory = false;
+    bool insertedEvent = false;
+    const auto notifyCommitted = [&]() noexcept {
+        if (!insertedEvent || !onCommitted_) return;
+        try { onCommitted_(); }
+        catch (...) {
+            std::fprintf(stderr, "[settlement] matchId=%lld uid=%d phase=notify error=callback_failure polling_fallback=1\n",
+                static_cast<long long>(request.matchId), request.uid);
+        }
+    };
     try
     {
         // 2. 开启事务
@@ -235,10 +245,12 @@ SettlementResponse SettlementService::settle(const SettlementRequest& request, I
         event.nextRetryAt = event.createdAt;
 
         outboxRepository_.insertEvent(event);
+        insertedEvent = true;
 
         // 10. 提交事务
         phase = "commit";
         guard.commit();
+        notifyCommitted();
 
         response.status = SettlementStatus::Success;
         return response;
@@ -279,6 +291,7 @@ SettlementResponse SettlementService::settle(const SettlementRequest& request, I
         // restoring the connection failed. CommitUnknown must never be Success.
         if (transaction.state() == TransactionState::Committed)
         {
+            notifyCommitted();
             response.status = SettlementStatus::Success;
         }
         else

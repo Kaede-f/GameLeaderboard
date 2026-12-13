@@ -7,10 +7,15 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
+#include <utility>
 
 class RedisCommandError : public std::runtime_error {
 public:
-    using std::runtime_error::runtime_error;
+    explicit RedisCommandError(const std::string& message, std::string code = "ERR")
+        : std::runtime_error(message), code_(std::move(code)) {}
+    const std::string& code() const noexcept { return code_; }
+private:
+    std::string code_;
 };
 
 class RedisConnectionError : public std::runtime_error {

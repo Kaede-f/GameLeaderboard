@@ -43,7 +43,7 @@ ProjectionResult RedisLeaderboardRepository::updateRanking(
         -- Lua is atomic with respect to other clients, but errors do not roll
         -- back preceding writes. Validate predictable failures before ZADD.
         if #KEYS ~= 2 or #ARGV ~= 3 or KEYS[1] == KEYS[2] then
-            return redis.error_reply('Invalid projection arguments')
+            return redis.error_reply('GL_TASK_ARGUMENT Invalid projection arguments')
         end
         local function positiveInt(value)
             if not string.match(value, '^[1-9]%d*$') or #value > 10 then
@@ -59,24 +59,24 @@ ProjectionResult RedisLeaderboardRepository::updateRanking(
            not newVersion or not string.match(ARGV[2], '^%d+$') or
            #ARGV[2] > 14 or not encoded or encoded > 35184372088831 or
            encoded % 1 ~= 0 then
-            return redis.error_reply('Invalid projection fields')
+            return redis.error_reply('GL_TASK_ARGUMENT Invalid projection fields')
         end
         if math.floor(encoded / 34359738368) > 735 or
            math.floor(encoded / 33554432) % 1024 > 1000 or
            encoded % 33554432 > 31536000 then
-            return redis.error_reply('Invalid ranking encoding')
+            return redis.error_reply('GL_TASK_ARGUMENT Invalid ranking encoding')
         end
         local rankType = redis.call('TYPE', KEYS[1]).ok
         local versionType = redis.call('TYPE', KEYS[2]).ok
         if (rankType ~= 'none' and rankType ~= 'zset') or
            (versionType ~= 'none' and versionType ~= 'hash') then
-            return redis.error_reply('Invalid projection key type')
+            return redis.error_reply('GL_SERVICE_KEY_TYPE Invalid projection key type')
         end
         local oldVersion = redis.call('HGET', KEYS[2], ARGV[1])
         if oldVersion then
             local currentVersion = positiveInt(oldVersion)
             if not currentVersion then
-                return redis.error_reply('Invalid stored projection version')
+                return redis.error_reply('GL_TASK_VERSION Invalid stored projection version')
             end
             if currentVersion >= newVersion then return 0 end
         end

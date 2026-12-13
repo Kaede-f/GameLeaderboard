@@ -85,6 +85,14 @@ RedisConnection::Reply RedisConnection::execute(const std::vector<std::string>& 
         throw RedisConnectionError("Redis communication failed; command outcome may be unknown");
     }
     if (reply->type == REDIS_REPLY_ERROR)
-        throw RedisCommandError("Redis server rejected command");
+    {
+        std::string code;
+        const std::string_view message(reply->str ? reply->str : "", reply->str ? reply->len : 0);
+        const auto token = message.substr(0, message.find(' '));
+        if (!token.empty() && token.size() <= 64 &&
+            token.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_") == std::string_view::npos)
+            code = token;
+        throw RedisCommandError("Redis server rejected command", code.empty() ? "ERR" : code);
+    }
     return reply;
 }

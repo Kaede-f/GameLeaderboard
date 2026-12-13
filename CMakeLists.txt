@@ -30,6 +30,10 @@ endif()
 add_executable(GameLeaderboard
   src/main.cpp
   src/common/TimeRules.h
+  src/service/OutboxWorker.h
+  src/service/OutboxWorker.cpp
+  src/service/MySqlRedisOutboxSession.h
+  src/service/MySqlRedisOutboxSession.cpp
   src/cache/RedisConnection.cpp
   src/cache/RedisConnection.h
   src/repository/ILeaderboardRepository.h
@@ -252,6 +256,25 @@ set_tests_properties(MySqlTransactionIntegrationTest PROPERTIES
     RESOURCE_LOCK gl004_mysql RUN_SERIAL TRUE)
 
 find_package(Threads REQUIRED)
+target_link_libraries(GameLeaderboard PRIVATE Threads::Threads)
+add_executable(OutboxWorkerTest tests/OutboxWorkerTest.cpp src/service/OutboxWorker.cpp)
+target_include_directories(OutboxWorkerTest PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_link_libraries(OutboxWorkerTest PRIVATE hiredis::hiredis ${GAMELEADERBOARD_MYSQL_TARGET} Threads::Threads)
+add_test(NAME OutboxWorkerTest COMMAND OutboxWorkerTest)
+set_tests_properties(OutboxWorkerTest PROPERTIES LABELS "unit;no_database;outbox;worker" TIMEOUT 60)
+
+add_executable(OutboxWorkerIntegrationTest
+    tests/OutboxWorkerIntegrationTest.cpp src/service/OutboxWorker.cpp
+    src/service/MySqlRedisOutboxSession.cpp src/cache/RedisConnection.cpp
+    src/repository/MySqlConnection.cpp src/repository/MySqlOutboxRepository.cpp
+    src/repository/RedisLeaderboardRepository.cpp src/service/RankingEncoder.cpp)
+target_include_directories(OutboxWorkerIntegrationTest PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_compile_definitions(OutboxWorkerIntegrationTest PRIVATE GL_SQL_DIRECTORY="${CMAKE_CURRENT_SOURCE_DIR}/sql")
+target_link_libraries(OutboxWorkerIntegrationTest PRIVATE hiredis::hiredis ${GAMELEADERBOARD_MYSQL_TARGET} Threads::Threads)
+add_test(NAME OutboxWorkerIntegrationTest COMMAND OutboxWorkerIntegrationTest)
+set_tests_properties(OutboxWorkerIntegrationTest PROPERTIES
+    LABELS "integration;mysql;redis;outbox;worker" SKIP_RETURN_CODE 77 TIMEOUT 180
+    RESOURCE_LOCK gl004_mysql RUN_SERIAL TRUE)
 add_executable(RedisLeaderboardRepositoryIntegrationTest
     tests/RedisLeaderboardRepositoryIntegrationTest.cpp
     src/cache/RedisConnection.cpp

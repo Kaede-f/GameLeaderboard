@@ -152,6 +152,8 @@ public:
     { throw std::logic_error("Unexpected Service outbox completion"); }
     bool scheduleRetry(std::int64_t, std::int64_t) override
     { throw std::logic_error("Unexpected Service outbox retry"); }
+    bool recordFailure(std::int64_t, int, std::int64_t, std::int64_t, int, const std::string&) override
+    { throw std::logic_error("Unexpected Service outbox failure update"); }
     std::vector<OutboxEvent> rows;
     int inserts = 0;
     bool throwOnInsert = false, throwAfterInsert = false;

@@ -153,7 +153,7 @@ int main()
         run("Server command error preserves usable connection and data", [&] {
             bool rejected = false;
             try { connection.execute({"HSET", keys.zset, "field", "value"}); }
-            catch (const RedisCommandError&) { rejected = true; }
+            catch (const RedisCommandError& error) { rejected = error.code() == "WRONGTYPE"; }
             require(rejected && connection.isUsable(), "WRONGTYPE must be a command error");
             require(text(connection.execute({"PING"}), REDIS_REPLY_STATUS, "PONG"), "Connection not reusable");
             require(integer(connection.execute({"ZCARD", keys.zset}), 1), "Wrong-type command polluted ZSET");

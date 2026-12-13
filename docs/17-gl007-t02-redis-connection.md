@@ -1,5 +1,7 @@
 # GL-007-T02：轻量 RedisConnection
 
+> T06 增量补充：RedisCommandError::code() 提供经过长度/字符白名单校验的首个错误码 token，不暴露原始正文；未知格式归为 ERR。what() 仍为固定诊断文本，服务级/任务级分类在 Worker 决定，详见 [T06 报告](22-gl007-t06-outbox-worker.md)。下文 T02 实测数据保留。
+
 日期：2026-12-12；[Issue #13](https://github.com/Kaede-f/GameLeaderboard/issues/13)；分支 `feature/GL-007-redis-projection`，前置提交 `bc19c2a`。开始时工作区干净。
 
 ## 接口与所有权

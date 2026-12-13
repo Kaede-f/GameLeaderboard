@@ -538,5 +538,34 @@ int main()
         unchanged(f.players.rows, before);
         require(f.history.rows.empty() && f.outbox.rows.empty(), "Corrupt timestamp left partial writes");
     });
+    tests.run("notify/confirmed-new-commit-only-and-callback-failure-isolated", [&] {
+        Fixture f;
+        int calls = 0;
+        bool afterCommit = false;
+        SettlementService service(f.players, f.seasons, f.history, f.outbox, [&] {
+            ++calls;
+            afterCommit = f.trace.back() == "tx.commit";
+            throw std::runtime_error("Injected notification failure");
+        });
+        FakeSettlementTransaction first(f.trace, f.players, f.history, f.outbox);
+        responseIs(service.settle(f.request, first), 88, 100000001, SettlementStatus::Success);
+        FakeSettlementTransaction repeat(f.trace, f.players, f.history, f.outbox);
+        responseIs(service.settle(f.request, repeat), 88, 100000001, SettlementStatus::Success);
+        require(calls == 1 && afterCommit && f.outbox.rows.size() == 1, "Replay notified or callback preceded/changed commit");
+    });
+    for (auto failure : {FakeSettlementTransaction::CommitFailure::BeforeCommit,
+                         FakeSettlementTransaction::CommitFailure::UnknownAfterWrite,
+                         FakeSettlementTransaction::CommitFailure::RestoreAfterCommit})
+        tests.run("notify/transaction-outcome/" + std::to_string(static_cast<int>(failure)), [&] {
+            Fixture f;
+            int calls = 0;
+            SettlementService service(f.players, f.seasons, f.history, f.outbox, [&] { ++calls; });
+            FakeSettlementTransaction tx(f.trace, f.players, f.history, f.outbox);
+            tx.failure = failure;
+            const bool committed = failure == FakeSettlementTransaction::CommitFailure::RestoreAfterCommit;
+            responseIs(service.settle(f.request, tx), 88, 100000001,
+                       committed ? SettlementStatus::Success : SettlementStatus::DatabaseError);
+            require(calls == (committed ? 1 : 0), "Notification misclassified transaction outcome");
+        });
     return tests.finish();
 }

@@ -1,5 +1,7 @@
 # GL-007-T03：版本化 Redis 排行榜 Repository
 
+> T06 保留 Lua 版本与写入逻辑，仅把可预见错误标记为 GL_TASK_ARGUMENT、GL_TASK_VERSION、GL_SERVICE_KEY_TYPE，供 Worker 保守分类；未知 Redis 错误不视作单任务错误。现行重试语义见 [T06 报告](22-gl007-t06-outbox-worker.md)。T03 当时未定的时间边界现按 SRS V1.6，历史实测数字不改写。
+
 日期：2026-12-12；[Issue #13](https://github.com/Kaede-f/GameLeaderboard/issues/13)；分支 `feature/GL-007-redis-projection`，前置提交 `421a9d8`。开始时三个 Repository 文件为开发者未跟踪的实现，main.cpp 有独立练习改动；本轮不修改或提交 main.cpp。
 
 ## 接口与本轮增量修改

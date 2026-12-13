@@ -205,6 +205,9 @@ public:
     { return inner_.getPendingEvents(now, limit); }
     bool markCompleted(std::int64_t id, std::int64_t time) override { return inner_.markCompleted(id, time); }
     bool scheduleRetry(std::int64_t id, std::int64_t time) override { return inner_.scheduleRetry(id, time); }
+    bool recordFailure(std::int64_t id, int count, std::int64_t next, std::int64_t failed,
+                       int maximum, const std::string& code) override
+    { return inner_.recordFailure(id, count, next, failed, maximum, code); }
 private:
     MySqlOutboxRepository& inner_;
     MySqlConnection& db_;

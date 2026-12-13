@@ -176,7 +176,7 @@ void repositoryTests(Tests& tests, const Config& config, const std::string& sche
     auto original = event(1, 5000000010LL, 5000000001LL);
     original.encodedScore = encodeRankingScore(735, 1000, 0);
     std::int64_t originalId = 0;
-    tests.run("insert/generated-id-and-all-ten-field-mapping", [&] {
+    tests.run("insert/generated-id-and-all-twelve-field-mapping", [&] {
         repo.insertEvent(original);
         require(original.id == 0 && !original.completedAt, "Insert mutated caller event");
         const auto rows = repo.getPendingEvents(original.nextRetryAt, 10);
@@ -186,7 +186,8 @@ void repositoryTests(Tests& tests, const Config& config, const std::string& sche
         require(row.id > 0 && row.seasonId == original.seasonId && row.uid == original.uid &&
                     row.encodedScore == original.encodedScore && row.matchSequence == 1 &&
                     row.status == OutboxStatus::Pending && row.retryCount == 0 &&
-                    row.nextRetryAt == 5000000010LL && row.createdAt == 5000000001LL && !row.completedAt,
+                    row.nextRetryAt == 5000000010LL && row.createdAt == 5000000001LL && !row.completedAt &&
+                    !row.lastErrorCode && !row.failedAt,
                 "Mapped fields mismatch");
         require(scalar(admin, "SELECT COUNT(*) FROM leaderboard_outbox WHERE season_id=1 AND uid=100000001 "
             "AND encoded_score=" + std::to_string(original.encodedScore) +
@@ -212,7 +213,7 @@ void repositoryTests(Tests& tests, const Config& config, const std::string& sche
         {"invalid-time-field", [](auto& e) { e.encodedScore = 31536001; }},
         {"zero-sequence", [](auto& e) { e.matchSequence = 0; }},
         {"completed-state", [](auto& e) { e.status = OutboxStatus::Completed; }},
-        {"invalid-state", [](auto& e) { e.status = static_cast<OutboxStatus>(2); }},
+        {"invalid-state", [](auto& e) { e.status = static_cast<OutboxStatus>(3); }},
         {"nonzero-retry", [](auto& e) { e.retryCount = 1; }},
         {"completed-time", [](auto& e) { e.completedAt = 20; }},
         {"zero-created", [](auto& e) { e.createdAt = 0; }},
@@ -353,7 +354,7 @@ void constraintTests(Tests& tests, sql::Connection& admin)
         {"score-negative", 2, "-1"}, {"score-46bit", 2, "35184372088832"},
         {"score-field", 2, "25288767438848"}, {"win-rate-field", 2, "33587986432"},
         {"time-field", 2, "31536001"}, {"sequence-zero", 3, "0"},
-        {"status-negative", 4, "-1"}, {"status-high", 4, "2"},
+        {"status-negative", 4, "-1"}, {"status-high", 4, "3"},
         {"retry-negative", 5, "-1"}, {"due-zero", 6, "0"},
         {"due-before-created", 6, "9"}, {"created-zero", 7, "0"},
         {"pending-with-completion", 8, "20"}})
@@ -422,7 +423,7 @@ int main()
                 "AND table_name='leaderboard_outbox'") == "InnoDB", "Outbox must use InnoDB");
             require(scalar(*admin, "SELECT COUNT(*) FROM information_schema.table_constraints WHERE "
                 "constraint_schema=DATABASE() AND table_name='leaderboard_outbox' AND constraint_type='CHECK' "
-                "AND enforced='YES'") == "9", "Expected nine enforced Outbox checks");
+                "AND enforced='YES'") == "10", "Expected ten enforced Outbox checks");
             require(scalar(*admin, "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=DATABASE() "
                 "AND table_name='leaderboard_outbox' AND is_nullable='YES' AND column_name='completed_at'") == "1",
                 "Completion must be nullable");
@@ -442,6 +443,7 @@ int main()
             std::string definitions;
             for (const auto& table : old) definitions += ddl(*admin, table);
             runScript(*admin, std::string(GL_SQL_DIRECTORY) + "/migrations/002-leaderboard-outbox.sql");
+            runScript(*admin, std::string(GL_SQL_DIRECTORY) + "/migrations/004-outbox-failed-state.sql");
             require(ddl(*admin, "leaderboard_outbox") == canonical && snapshot(*admin, old) == before,
                     "Migration definition mismatch or changed existing data");
             std::string after;
