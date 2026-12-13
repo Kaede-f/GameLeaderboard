@@ -11,7 +11,10 @@ CREATE TABLE IF NOT EXISTS seasons (
     CONSTRAINT chk_seasons_id CHECK (season_id > 0),
     CONSTRAINT chk_seasons_start CHECK (start_time > 0),
     CONSTRAINT chk_seasons_end CHECK (end_time > start_time),
-    CONSTRAINT chk_seasons_status CHECK (status IN (0, 1, 2))
+    CONSTRAINT chk_seasons_status CHECK (status IN (0, 1, 2)),
+    CONSTRAINT chk_seasons_duration CHECK (
+        CAST(end_time AS DECIMAL(20,0)) - CAST(start_time AS DECIMAL(20,0)) BETWEEN 1 AND 31449600
+    )
 ) ENGINE=InnoDB;
 
 CREATE TABLE IF NOT EXISTS player_season_stats (
@@ -59,4 +62,42 @@ CREATE TABLE IF NOT EXISTS match_settlements (
     CONSTRAINT chk_match_settlements_end CHECK (end_time > start_time),
     CONSTRAINT chk_match_settlements_before CHECK (score_before BETWEEN 0 AND 735),
     CONSTRAINT chk_match_settlements_after CHECK (score_after BETWEEN 0 AND 735)
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS leaderboard_outbox (
+    id BIGINT NOT NULL AUTO_INCREMENT,
+    season_id INT NOT NULL,
+    uid INT NOT NULL,
+    encoded_score BIGINT NOT NULL,
+    match_sequence INT NOT NULL,
+    status TINYINT NOT NULL DEFAULT 0,
+    retry_count INT NOT NULL DEFAULT 0,
+    next_retry_at BIGINT NOT NULL,
+    created_at BIGINT NOT NULL,
+    completed_at BIGINT NULL DEFAULT NULL,
+    last_error_code VARCHAR(64) NULL DEFAULT NULL,
+    failed_at BIGINT NULL DEFAULT NULL,
+    PRIMARY KEY (id),
+    UNIQUE KEY uq_outbox_player_sequence (uid, season_id, match_sequence),
+    KEY idx_outbox_pending (status, next_retry_at, id),
+    CONSTRAINT chk_outbox_season CHECK (season_id > 0),
+    CONSTRAINT chk_outbox_uid CHECK (uid BETWEEN 100000000 AND 199999999),
+    CONSTRAINT chk_outbox_score CHECK (
+        encoded_score BETWEEN 0 AND 35184372088831
+        AND (encoded_score >> 35) <= 735
+        AND ((encoded_score >> 25) & 1023) <= 1000
+        AND (encoded_score & 33554431) <= 31536000
+    ),
+    CONSTRAINT chk_outbox_sequence CHECK (match_sequence > 0),
+    CONSTRAINT chk_outbox_status_v2 CHECK (status IN (0, 1, 2)),
+    CONSTRAINT chk_outbox_retry CHECK (retry_count >= 0),
+    CONSTRAINT chk_outbox_created CHECK (created_at > 0),
+    CONSTRAINT chk_outbox_next_retry CHECK (next_retry_at >= created_at),
+    CONSTRAINT chk_outbox_error_code CHECK (last_error_code IS NULL OR CHAR_LENGTH(last_error_code) BETWEEN 1 AND 64),
+    CONSTRAINT chk_outbox_lifecycle CHECK (
+        (status = 0 AND completed_at IS NULL AND failed_at IS NULL)
+        OR (status = 1 AND completed_at IS NOT NULL AND completed_at >= created_at AND failed_at IS NULL)
+        OR (status = 2 AND completed_at IS NULL AND failed_at IS NOT NULL AND failed_at >= created_at
+            AND retry_count > 0 AND last_error_code IS NOT NULL AND CHAR_LENGTH(last_error_code) > 0)
+    )
 ) ENGINE=InnoDB;

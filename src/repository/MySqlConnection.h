@@ -3,14 +3,24 @@
 #include <mysql/jdbc.h>
 #include <memory>
 #include <string>
+#include <optional>
+
+struct MySqlConnectionTimeouts {
+    int connectSeconds = 3;
+    int readSeconds = 3;
+    int writeSeconds = 3;
+};
 
 class MySqlConnection {
 public:
+    // Existing four-argument callers retain their original driver defaults.
+    // Worker supplies explicit per-connection timeouts; no global configuration.
     MySqlConnection(
         const std::string& host,
         const std::string& username,
         const std::string& password,
-        const std::string& database
+        const std::string& database,
+        std::optional<MySqlConnectionTimeouts> timeouts = std::nullopt
     );
 
     sql::Connection& getConnection();

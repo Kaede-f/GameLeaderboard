@@ -1,4 +1,5 @@
 #include "MySqlSeasonRepository.h"
+#include "common/TimeRules.h"
 
 #include <stdexcept>
 #include <string>
@@ -24,6 +25,8 @@ std::optional<Season> MySqlSeasonRepository::getSeason(int seasonId)
     season.seasonId = result->getInt("season_id");
     season.startTime = result->getInt64("start_time");
     season.endTime = result->getInt64("end_time");
+    if (!TimeRules::validSeasonPeriod(season.startTime, season.endTime))
+        throw std::runtime_error("Invalid season time range in database");
 
     const int status = result->getInt("status");
     switch (status)

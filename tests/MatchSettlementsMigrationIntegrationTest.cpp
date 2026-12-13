@@ -223,8 +223,10 @@ void schemaCases(Tests &tests, sql::Connection &connection, const std::string &p
     });
     tests.run(path + "/all-checks-enforced", [&] {
         require(scalar(connection, "SELECT COUNT(*) FROM information_schema.table_constraints WHERE "
-                                   "constraint_schema=DATABASE() AND constraint_type='CHECK' AND enforced='YES'") ==
-                    "16", "Expected all 16 enforced CHECK constraints");
+                                   "constraint_schema=DATABASE() AND table_name IN "
+                                   "('seasons','player_season_stats','match_settlements') "
+                                   "AND constraint_type='CHECK' AND enforced='YES'") ==
+                    "17", "Expected all 17 current original-table CHECK constraints");
     });
     if (!tests.run(path + "/independent-ddl-fixtures", [&] {
             // Synthetic rows in NEW test databases only, not backfilled GL-005 history.
@@ -360,6 +362,7 @@ int main()
                 runScript(*connection, legacy);
                 runScript(*connection, sql + "/seed.sql");
                 migrate();
+                runScript(*connection, sql + "/migrations/003-season-duration.sql");
                 require(snapshot(*connection, true) == canonicalDdl, "Migrated DDL differs from fresh initialization");
                 require(snapshot(*connection, false) == seededData, "Migration changed seed data");
             }))

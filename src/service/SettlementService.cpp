@@ -3,9 +3,14 @@
 #include <exception>
 #include <cstdio>
 #include <typeinfo>
+#include <chrono>
+#include <stdexcept>
 
 #include "SettlementService.h"
 #include "RankCalculator.h"
+#include "RankingEncoder.h"
+#include "model/OutboxEvent.h"
+#include "common/TimeRules.h"
 #include "repository/TransactionGuard.h"
 
 namespace
@@ -20,8 +25,13 @@ bool matchesRequest(const MatchSettlement& row, const SettlementRequest& request
 SettlementService::SettlementService(
     IPlayerRepository& repository,
     ISeasonRepository& seasonRepository,
-    IMatchSettlementRepository& matchSettlementRepository)
-    : repository_(repository), seasonRepository_(seasonRepository), matchSettlementRepository_(matchSettlementRepository) {}
+    IMatchSettlementRepository& matchSettlementRepository,
+    IOutboxRepository& outboxRepository,
+    std::function<void()> onCommitted)
+    : repository_(repository),
+    seasonRepository_(seasonRepository),
+    matchSettlementRepository_(matchSettlementRepository),
+    outboxRepository_(outboxRepository), onCommitted_(std::move(onCommitted)) {}
 
 SettlementResponse SettlementService::settle(const SettlementRequest& request, ITransaction& transaction)
 {
@@ -54,6 +64,15 @@ SettlementResponse SettlementService::settle(const SettlementRequest& request, I
 
     const char* phase = "begin";
     bool insertingHistory = false;
+    bool insertedEvent = false;
+    const auto notifyCommitted = [&]() noexcept {
+        if (!insertedEvent || !onCommitted_) return;
+        try { onCommitted_(); }
+        catch (...) {
+            std::fprintf(stderr, "[settlement] matchId=%lld uid=%d phase=notify error=callback_failure polling_fallback=1\n",
+                static_cast<long long>(request.matchId), request.uid);
+        }
+    };
     try
     {
         // 2. 开启事务
@@ -95,6 +114,14 @@ SettlementResponse SettlementService::settle(const SettlementRequest& request, I
             }
         }
 
+        // Apply the NEW upper limit only after immutable history replay/conflict.
+        // Basic validation already established end > start > 0: no int64 overflow.
+        if (request.endTime - request.startTime > TimeRules::MaxMatchDurationSeconds)
+        {
+            response.status = SettlementStatus::InvalidRequest;
+            return response;
+        }
+
         // 5. 赛季校验
         phase = "season-read";
         std::optional<Season> season = seasonRepository_.getSeason(request.seasonId);
@@ -106,6 +133,8 @@ SettlementResponse SettlementService::settle(const SettlementRequest& request, I
         }
 
         const auto& seasonStat = season.value();
+        if (!TimeRules::validSeasonPeriod(seasonStat.startTime, seasonStat.endTime))
+            throw std::runtime_error("Invalid season time range");
 
         if (seasonStat.status == SeasonStatus::Archived)
         {
@@ -170,9 +199,58 @@ SettlementResponse SettlementService::settle(const SettlementRequest& request, I
         matchSettlementRepository_.insertSettlement(matchSettlement);
         insertingHistory = false;
 
+        // 构造并插入 OutboxEvent
+        phase = "outbox-insert";
+
+        OutboxEvent event{};
+
+        event.seasonId = request.seasonId;
+        event.uid = request.uid;
+
+        int winRateCode = calculateWinRate(
+            playerSeasonStats.wins,
+            playerSeasonStats.totalGames
+        );
+
+        // Reject malformed historical state before subtracting (including INT64_MIN).
+        if (!playerSeasonStats.scoreReachedAt || *playerSeasonStats.scoreReachedAt < seasonStat.startTime)
+            throw std::runtime_error("Invalid ranking reached time");
+        std::int64_t elapsedSeconds =
+            playerSeasonStats.scoreReachedAt.value()
+            - seasonStat.startTime;
+
+        if (elapsedSeconds < 0 || elapsedSeconds > TimeRules::MaxRankingElapsedSeconds)
+        {
+            throw std::runtime_error("Invalid ranking elapsed time");
+        }
+
+        event.encodedScore = encodeRankingScore(
+            playerSeasonStats.score,
+            winRateCode,
+            static_cast<int>(elapsedSeconds)
+        );
+
+        if (event.encodedScore < 0)
+            throw std::runtime_error("Invalid ranking encoding");
+
+        event.matchSequence = request.matchSequence;
+
+        auto now = std::chrono::system_clock::now();
+
+        event.createdAt =
+            std::chrono::duration_cast<std::chrono::seconds>(
+                now.time_since_epoch()
+            ).count();
+
+        event.nextRetryAt = event.createdAt;
+
+        outboxRepository_.insertEvent(event);
+        insertedEvent = true;
+
         // 10. 提交事务
         phase = "commit";
         guard.commit();
+        notifyCommitted();
 
         response.status = SettlementStatus::Success;
         return response;
@@ -213,6 +291,7 @@ SettlementResponse SettlementService::settle(const SettlementRequest& request, I
         // restoring the connection failed. CommitUnknown must never be Success.
         if (transaction.state() == TransactionState::Committed)
         {
+            notifyCommitted();
             response.status = SettlementStatus::Success;
         }
         else

@@ -100,7 +100,7 @@ Release 使用 linux-x64-release；triplet 为 x64-linux，不加载 Windows 检
 
 Connector Smoke 只初始化驱动、报告版本，不 connect；主程序入口不访问数据库。Repository 集成测试才读取 GL_TEST_DB_*，创建全新隔离库并复用 schema/seed。缺少环境时跳过，不算验收通过，详见模块说明。
 
-sql/schema.sql 要求 **MySQL 8.0.16+**，以强制执行 CHECK，三表均 InnoDB。脚本不含 CREATE DATABASE / USE / DROP / TRUNCATE，由调用者明确选择 schema。下例 YOUR_SELECTED_SCHEMA 必须替换为自行选定目标；重定向语法适用于 cmd/Bash，不直接用于 PowerShell：
+sql/schema.sql 要求 **MySQL 8.0.16+**，以强制执行 CHECK，当前四表均 InnoDB（含 GL-007 Outbox）。赛季持续时间为 (0,364天]，已有库新增 003 时长约束的兼容预检和手动步骤见 [T05 补充报告](21-gl007-t05-duration-boundaries.md)；已完成的 001/002 不重跑。脚本不含 CREATE DATABASE / USE / DROP / TRUNCATE，由调用者明确选择 schema。下例 YOUR_SELECTED_SCHEMA 必须替换为自行选定目标；重定向语法适用于 cmd/Bash，不直接用于 PowerShell：
 
 ```text
 mysql --database=YOUR_SELECTED_SCHEMA --password < sql/schema.sql
@@ -109,4 +109,4 @@ mysql --database=YOUR_SELECTED_SCHEMA --password < sql/seed.sql
 
 IF NOT EXISTS 保留已有表，不证明旧结构正确，也不作为 migration；DDL 不是整份脚本原子事务。seed 用事务和普通 INSERT，重复键报错，不覆盖原记录；批处理不使用 --force。连接中止时未提交事务回滚，交互 SOURCE 继续执行后续语句不等于遇错即停。
 
-仅 score_reached_at 可空，CHECK 显式要求有场次时 IS NOT NULL AND >0；BOOLEAN 单独限制 0/1；外键不级联。初始化阶段曾有 72 项 SQLite 离线适配检查，不能替代 MySQL 验证；之后真实 Repository 验收每个配置 122 项，数据见对应报告。
+原三表中仅 score_reached_at 可空，CHECK 显式要求有场次时 IS NOT NULL AND >0；BOOLEAN 单独限制 0/1；外键不级联。新增 Outbox 的 completed_at 也可空，由 Pending/Completed 一致性 CHECK 约束，见 T04 文档。初始化阶段曾有 72 项 SQLite 离线适配检查，不能替代 MySQL 验证；之后真实 Repository 验收每个配置 122 项，数据见对应报告。
