@@ -256,6 +256,25 @@ set_tests_properties(MySqlTransactionIntegrationTest PROPERTIES
     RESOURCE_LOCK gl004_mysql RUN_SERIAL TRUE)
 
 find_package(Threads REQUIRED)
+
+add_executable(CrossStorageReliabilityTest
+    tests/CrossStorageReliabilityTest.cpp
+    src/service/SettlementService.cpp src/service/RankCalculator.cpp
+    src/service/RankingEncoder.cpp src/service/OutboxWorker.cpp
+    src/service/MySqlRedisOutboxSession.cpp src/cache/RedisConnection.cpp
+    src/repository/MySqlConnection.cpp src/repository/MySqlTransaction.cpp
+    src/repository/TransactionGuard.cpp src/repository/MySqlPlayerRepository.cpp
+    src/repository/MySqlSeasonRepository.cpp src/repository/MySqlMatchSettlementRepository.cpp
+    src/repository/MySqlOutboxRepository.cpp src/repository/RedisLeaderboardRepository.cpp)
+target_include_directories(CrossStorageReliabilityTest PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_compile_definitions(CrossStorageReliabilityTest PRIVATE GL_SQL_DIRECTORY="${CMAKE_CURRENT_SOURCE_DIR}/sql")
+target_link_libraries(CrossStorageReliabilityTest PRIVATE
+    hiredis::hiredis ${GAMELEADERBOARD_MYSQL_TARGET} Threads::Threads)
+add_test(NAME CrossStorageReliabilityTest COMMAND CrossStorageReliabilityTest
+    --evidence-file "${CMAKE_CURRENT_SOURCE_DIR}/out/gl007-t07-validation/evidence.jsonl")
+set_tests_properties(CrossStorageReliabilityTest PROPERTIES
+    LABELS "integration;mysql;redis;outbox;reliability" SKIP_RETURN_CODE 77 TIMEOUT 600
+    RESOURCE_LOCK gl004_mysql RUN_SERIAL TRUE)
 target_link_libraries(GameLeaderboard PRIVATE Threads::Threads)
 add_executable(OutboxWorkerTest tests/OutboxWorkerTest.cpp src/service/OutboxWorker.cpp)
 target_include_directories(OutboxWorkerTest PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
