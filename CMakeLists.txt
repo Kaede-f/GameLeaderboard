@@ -19,6 +19,8 @@ endif()
 
 find_package(mysql-concpp CONFIG REQUIRED)
 find_package(hiredis CONFIG REQUIRED)
+find_package(httplib CONFIG REQUIRED)
+find_package(nlohmann_json CONFIG REQUIRED)
 if(TARGET mysql::concpp-jdbc-static)
     set(GAMELEADERBOARD_MYSQL_TARGET mysql::concpp-jdbc-static)
 elseif(TARGET mysql::concpp-jdbc)
@@ -69,6 +71,19 @@ target_include_directories(GameLeaderboard PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/
 target_link_libraries(GameLeaderboard PRIVATE ${GAMELEADERBOARD_MYSQL_TARGET} hiredis::hiredis)
 
 enable_testing()
+
+# Standalone HTTP entry; deliberately has no database/Redis business linkage.
+add_library(GameLeaderboardHealth STATIC src/http/HealthHandler.cpp)
+target_include_directories(GameLeaderboardHealth PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_link_libraries(GameLeaderboardHealth PUBLIC httplib::httplib nlohmann_json::nlohmann_json)
+
+add_executable(GameLeaderboardHttp src/http/main.cpp)
+target_link_libraries(GameLeaderboardHttp PRIVATE GameLeaderboardHealth)
+
+add_executable(HttpHealthTest tests/HttpHealthTest.cpp)
+target_link_libraries(HttpHealthTest PRIVATE GameLeaderboardHealth)
+add_test(NAME HttpHealthTest COMMAND HttpHealthTest)
+set_tests_properties(HttpHealthTest PROPERTIES LABELS "integration;http;no_database" TIMEOUT 20)
 
 add_executable(RankCalculatorTest
     tests/RankCalculatorTest.cpp
